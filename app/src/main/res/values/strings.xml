@@ -1,9 +1,18 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">Low target SDK compatibility for Android’s package installer.</string>
+    <string name="description">Compatibility for low target SDK APKs and apps updated with a new signing key.</string>
     <string name="allow_old_sdk">Allow low target SDK installs</string>
     <string name="low_target_detail">Allows APKs rejected only because their target SDK is too old.</string>
     <string name="connection_required">Enable this module for Android System in Vector and reload the framework once.</string>
     <string name="framework_connected">Connected to %1$s</string>
     <string name="setting_error">Could not save the setting.</string>
+    <string name="signature_update_title">Update with a new signature</string>
+    <string name="signature_update_enable">Allow signature changes for this package</string>
+    <string name="signature_update_none">Choose an APK to select its package. While enabled, updates to that package can use any new signing certificate.</string>
+    <string name="signature_update_choose">Choose APK</string>
+    <string name="signature_update_clear">Turn off</string>
+    <string name="signature_update_selected">%1$s\nSelected APK certificate SHA-256: %2$s\nAny new certificate is allowed for this package while enabled.</string>
+    <string name="signature_update_invalid">This APK cannot be used for an in-place update. Check that the app is installed and has no shared UID.</string>
+    <string name="signature_update_pending">Checking APK…</string>
+    <string name="signature_update_permission">Allow this app to install unknown apps, then select the APK again.</string>
 </resources>

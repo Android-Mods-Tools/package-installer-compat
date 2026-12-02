@@ -1,9 +1,18 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">Androidのパッケージインストーラーに、低いtarget SDKのAPK向けの互換性設定を追加します。</string>
+    <string name="description">古いtarget SDKのAPKと、新しい署名鍵によるアプリ更新に対応します。</string>
     <string name="allow_old_sdk">低いtarget SDKのインストールを許可</string>
     <string name="low_target_detail">target SDKが古いことだけを理由に拒否されたAPKを許可します。</string>
     <string name="connection_required">Vectorでこのモジュールを「Androidシステム」に適用し、初回だけフレームワークを読み込み直してください。</string>
     <string name="framework_connected">%1$sに接続済み</string>
     <string name="setting_error">設定を保存できませんでした。</string>
+    <string name="signature_update_title">新しい署名で上書き更新</string>
+    <string name="signature_update_enable">このパッケージの署名変更を許可</string>
+    <string name="signature_update_none">APKを選んでパッケージを指定します。有効な間は、そのパッケージの新しい署名を指紋に関係なく許可します。</string>
+    <string name="signature_update_choose">APKを選択</string>
+    <string name="signature_update_clear">無効にする</string>
+    <string name="signature_update_selected">%1$s\n選択したAPKの証明書SHA-256: %2$s\n有効な間は、このパッケージの新しい署名を指紋に関係なく許可します。</string>
+    <string name="signature_update_invalid">このAPKはデータを維持した上書き更新に使えません。インストール済みで、共有UIDを使っていないことを確認してください。</string>
+    <string name="signature_update_pending">APKを確認中…</string>
+    <string name="signature_update_permission">このアプリからのインストールを許可してから、APKをもう一度選択してください。</string>
 </resources>

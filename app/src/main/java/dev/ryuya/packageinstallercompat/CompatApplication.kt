@@ -15,6 +15,9 @@ import java.util.concurrent.TimeUnit
 internal data class Connection(
     val framework: String? = null,
     val allowLowTargetSdk: Boolean = false,
+    val signaturePackage: String? = null,
+    val signatureSha256: String? = null,
+    val signatureEnabled: Boolean = false,
     val saving: Boolean = false,
     val saveFailed: Boolean = false,
 )
@@ -45,6 +48,9 @@ class CompatApplication : Application() {
                                     Settings.ALLOW_LOW_TARGET_SDK,
                                     false,
                                 ),
+                                signaturePackage = settings.getString(Settings.SIGNATURE_PACKAGE, null),
+                                signatureSha256 = settings.getString(Settings.SIGNATURE_SHA256, null),
+                                signatureEnabled = settings.getBoolean(Settings.SIGNATURE_ENABLED, false),
                             )
                         }.getOrNull() ?: return@execute
                         main.post {
@@ -82,6 +88,52 @@ class CompatApplication : Application() {
                 if (preferences !== settings) return@post
                 connection.value = previous.copy(
                     allowLowTargetSdk = if (saved) enabled else previous.allowLowTargetSdk,
+                    saving = false,
+                    saveFailed = !saved,
+                )
+            }
+        }
+    }
+
+    internal fun setSignatureTarget(packageName: String?, sha256: String?) {
+        val settings = preferences ?: return
+        val previous = connection.value ?: return
+        if (previous.saving) return
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val saved = runCatching {
+                settings.edit()
+                    .putString(Settings.SIGNATURE_PACKAGE, packageName)
+                    .putString(Settings.SIGNATURE_SHA256, sha256)
+                    .putBoolean(Settings.SIGNATURE_ENABLED, packageName != null && sha256 != null)
+                    .commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences !== settings) return@post
+                connection.value = previous.copy(
+                    signaturePackage = if (saved) packageName else previous.signaturePackage,
+                    signatureSha256 = if (saved) sha256 else previous.signatureSha256,
+                    signatureEnabled = if (saved) packageName != null && sha256 != null else previous.signatureEnabled,
+                    saving = false,
+                    saveFailed = !saved,
+                )
+            }
+        }
+    }
+
+    internal fun setSignatureEnabled(enabled: Boolean) {
+        val previous = connection.value ?: return
+        val settings = preferences ?: return
+        if (previous.saving || previous.signaturePackage == null || previous.signatureSha256 == null) return
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val saved = runCatching {
+                settings.edit().putBoolean(Settings.SIGNATURE_ENABLED, enabled).commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences !== settings) return@post
+                connection.value = previous.copy(
+                    signatureEnabled = if (saved) enabled else previous.signatureEnabled,
                     saving = false,
                     saveFailed = !saved,
                 )

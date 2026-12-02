@@ -14,6 +14,7 @@ import java.lang.reflect.Modifier
 
 class HookEntry : XposedModule() {
     private var hostLoader: ClassLoader? = null
+    private val preparingSignaturePackage = ThreadLocal<String>()
     @Volatile private var preferences: SharedPreferences? = null
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
@@ -40,8 +41,27 @@ class HookEntry : XposedModule() {
         settings.getBoolean(Settings.ALLOW_LOW_TARGET_SDK, false)
     }.getOrDefault(false)
 
+    private fun selectedPackage(): String? = runCatching {
+        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
+        if (!settings.getBoolean(Settings.SIGNATURE_ENABLED, false)) return null
+        settings.getString(Settings.SIGNATURE_PACKAGE, null)
+    }.getOrNull()
+
     @SuppressLint("BlockedPrivateApi", "SoonBlockedPrivateApi")
-    private fun register(loader: ClassLoader): Boolean = runCatching {
+    private fun register(loader: ClassLoader): Boolean {
+        val lowTargetReady = runCatching { registerLowTargetSdk(loader) }.getOrElse {
+            Log.w(TAG, "Low target SDK layout unsupported", it)
+            false
+        }
+        val signatureReady = runCatching { registerSignatureUpdate(loader) }.getOrElse {
+            Log.w(TAG, "Signature update layout unsupported", it)
+            false
+        }
+        if (lowTargetReady || signatureReady) hostLoader = loader
+        return lowTargetReady || signatureReady
+    }
+
+    private fun registerLowTargetSdk(loader: ClassLoader): Boolean {
         val request = loader.loadClass("com.android.server.pm.InstallRequest")
         val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
         val prepare = listOf("preparePackage", "preparePackageLI").firstNotNullOfOrNull { name ->
@@ -61,9 +81,7 @@ class HookEntry : XposedModule() {
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 if (!allowsLowTargetSdk()) return@intercept chain.proceed()
-                val change = runCatching {
-                    scopedFlag.addTo(chain.getArg(0))
-                }.getOrNull()
+                val change = runCatching { scopedFlag.addTo(chain.getArg(0)) }.getOrNull()
                 try {
                     chain.proceed()
                 } finally {
@@ -72,15 +90,90 @@ class HookEntry : XposedModule() {
                     }
                 }
             }
-        hostLoader = loader
         Log.i(TAG, "INSTALL_COMPAT_HOOK_READY ${prepare.name}")
-        true
-    }.getOrElse {
-        Log.w(TAG, "Package installer layout unsupported", it)
-        false
+        return true
+    }
+
+    private fun registerSignatureUpdate(loader: ClassLoader): Boolean {
+        val request = loader.loadClass("com.android.server.pm.InstallRequest")
+        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
+        val prepare = listOf("preparePackage", "preparePackageLI").firstNotNullOfOrNull { name ->
+            runCatching { helper.getDeclaredMethod(name, request) }.getOrNull()
+        } ?: error("Unrecognized package preparation method")
+        check(prepare.returnType == Void.TYPE)
+        val packageLiteField = request.getDeclaredField("mPackageLite").apply { isAccessible = true }
+        check(packageLiteField.type.name == "android.content.pm.parsing.PackageLite")
+        val getPackageName = packageLiteField.type.getDeclaredMethod("getPackageName")
+        check(getPackageName.returnType == String::class.java)
+
+        val packageSetting = loader.loadClass("com.android.server.pm.PackageSetting")
+        val sharedUser = loader.loadClass("com.android.server.pm.SharedUserSetting")
+        val signingDetails = loader.loadClass("android.content.pm.SigningDetails")
+        val verifier = loader.loadClass("com.android.server.pm.PackageManagerServiceUtils")
+            .getDeclaredMethod("verifySignatures", packageSetting, sharedUser, packageSetting,
+                signingDetails, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType)
+        check(verifier.returnType == Boolean::class.javaPrimitiveType)
+        val packageNameField = packageSetting.getDeclaredField("mName").apply { isAccessible = true }
+        check(packageNameField.type == String::class.java)
+        val capability = signingDetails.getDeclaredMethod("checkCapability", signingDetails,
+            Int::class.javaPrimitiveType)
+        check(capability.returnType == Boolean::class.javaPrimitiveType)
+
+        hook(capability).setId("selected-signature-capability")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                if (preparingSignaturePackage.get() == null || chain.getArg(1) != 1) {
+                    return@intercept chain.proceed()
+                }
+                val result = chain.proceed()
+                if (result == false) true else result
+            }
+
+        hook(prepare).setId("selected-signature-package-prepare")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val selected = selectedPackage()
+                val packageLite = packageLiteField.get(chain.getArg(0))
+                val candidate = packageLite?.let { getPackageName.invoke(it) as? String }
+                if (selected == null || candidate != selected) return@intercept chain.proceed()
+                val prior = preparingSignaturePackage.get()
+                preparingSignaturePackage.set(selected)
+                try {
+                    chain.proceed()
+                } finally {
+                    if (prior == null) preparingSignaturePackage.remove()
+                    else preparingSignaturePackage.set(prior)
+                }
+            }
+
+        hook(verifier).setId("selected-signature-update")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val selected = selectedPackage()
+                val eligible = selected != null && chain.getArg(1) == null &&
+                    chain.getArg(2) == null &&
+                    packageNameField.get(chain.getArg(0)) == selected
+                if (!eligible) return@intercept chain.proceed()
+                try {
+                    chain.proceed()
+                } catch (failure: Throwable) {
+                    val cause = if (failure is java.lang.reflect.InvocationTargetException) failure.targetException else failure
+                    val error = runCatching {
+                        cause.javaClass.getDeclaredField("error").apply { isAccessible = true }.getInt(cause)
+                    }.getOrNull()
+                    if (error != UPDATE_INCOMPATIBLE) throw failure
+                    Log.w(TAG, "Allowing selected signature update for $selected")
+                    false
+                }
+            }
+
+        Log.i(TAG, "SIGNATURE_UPDATE_HOOK_READY")
+        return true
     }
 
     private companion object {
         const val TAG = "PackageInstallerCompat"
+        const val UPDATE_INCOMPATIBLE = -7
     }
 }
