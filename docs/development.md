@@ -47,4 +47,10 @@
 - アプリ検証を省略するスイッチがオンの間に試験用アプリを更新すると、`INSTALL_VERIFICATION_SKIPPED` が記録されました。この版でPlayプロテクトの確認画面自体を使った試験は未実施です。
 - 試験後は3スイッチをすべてオフに戻し、試験用アプリを削除しました。ストアからの実際の更新は未確認です。
 
+## v0.2.14 同一アプリの権限定義
+
+- ObtainiumからのNowbar Meter（パッケージ `com.kakao.taxi`）のv1.3→v1.4更新では、Obtainium自身の証明書警告を続行してもrootインストールが失敗しました。同じフルAPKをADBで試すと `INSTALL_FAILED_DUPLICATE_PERMISSION` で、アプリ自身が所有する `DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` の再宣言が拒否されました。旧APKと新APKの署名は異なります。
+- BZK6の `InstallPackageHelper.doesSignatureMatchForPermissions(String, ParsedPackage, int)` は通常の署名更新判定とは別に、権限・権限グループの所有者の署名能力を照合します。新しいフックは元の結果がfalseのときだけ、所有者と更新対象が同じパッケージであり、更新処理中の対象とも一致し、既存アプリが非システム・非APEX・共有UIDなしの場合に限ってtrueにします。他のアプリやシステムが所有する権限は対象外です。メソッド名が変わっても引数・戻り値が一意に一致する場合は使えます。
+- 署名済みv0.2.14をGalaxyへ完全上書きし、Vectorのホット更新と新フック登録を確認しました。同じAPKのADBによる完全上書きは成功し、v1.4になりました。アプリID `10722` とユーザーデータのinodeは更新前後で一致しています。`OWN_PERMISSION_SIGNATURE_ALLOWED` と既存の署名更新フックのログも確認しました。Obtainiumの画面からの再試験は、対象がすでに新版になったため未実施です。
+
 参照: [Androidのtarget SDK制限と公式例外](https://developer.android.com/about/versions/15/behavior-changes-all#minimum-target-api-level) · [AOSP InstallPackageHelper](https://android.googlesource.com/platform/frameworks/base/+/main/services/core/java/com/android/server/pm/InstallPackageHelper.java)

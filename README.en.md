@@ -15,7 +15,7 @@ A Vector module with in-app switches for installation compatibility. It applies 
 | Switch | Effect | Default |
 | --- | --- | --- |
 | Allow low target SDK installs | Bypasses rejection solely due to an old target SDK | Off |
-| Allow signature changes for all apps | Permits updates signed with another certificate; also applies to on-device certificate checks in Galaxy Store and Google Play Store | Off |
+| Allow signature changes for all apps | Permits updates signed with another certificate, including permissions owned by that app; also applies to on-device certificate checks in Galaxy Store and Google Play Store | Off |
 | Allow downgrades for all apps | Bypasses ordinary version and revision downgrade rejection | Off |
 | Skip Play Protect prompt for all apps | Skips install-time app verification | Off |
 | Explain install errors | Shows the specific failure reason and code in the system installer | On |
