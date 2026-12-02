@@ -11,12 +11,12 @@ Galaxy S26 Ultra（Android 17、S948QOPS1BZK6）で、通常時には署名不�
 
 ## 1. 現在地
 
-- GitHub: https://github.com/OneUI-Mods/package-installer-compat
+- GitHub: https://github.com/Android-Mods-Tools/package-installer-compat
 - Macの作業リポジトリ: `/Users/ryuya/Documents/OneUIMods/package-installer-compat`
 - ブランチ: `main`
 - 公開ソース基準コミット: `f00aa78` (`Require Android 17 for new installs`)
 - 資料作成前の `main` と `origin/main` の差分: なし
-- 公開版: [v0.2.5](https://github.com/OneUI-Mods/package-installer-compat/releases/tag/v0.2.5)
+- 公開版: [v0.2.17](https://github.com/Android-Mods-Tools/package-installer-compat/releases/tag/v0.2.17)
 - 公開版の `versionCode`: 7
 - アプリID: `dev.ryuya.packageinstallercompat`
 - 必要環境: Android 17 / API 37、root、libxposed API 102対応Vector

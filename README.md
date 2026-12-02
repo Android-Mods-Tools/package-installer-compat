@@ -4,6 +4,8 @@ Android 15（API 35）以降、root環境、libxposed API 102対応のVectorが�
 
 [English](README.en.md)
 
+[GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases)
+
 インストールに関する制限をアプリ画面のスイッチで切り替えるVectorモジュールです。ファイルマネージャー、ストア、ADBなどからのインストールに適用します。
 
 1. 署名済みAPKをインストールします。

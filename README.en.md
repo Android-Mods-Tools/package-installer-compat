@@ -4,6 +4,8 @@ Requires Android 15 (API 35) or later, root, and a Vector build supporting libxp
 
 [日本語](README.md)
 
+[GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases)
+
 A Vector module with in-app switches for installation compatibility. It applies to installs through file managers, stores, and ADB.
 
 1. Install the signed APK.
