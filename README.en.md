@@ -4,7 +4,7 @@ Requires Android 17 (API 37) or later, root, and a Vector build supporting libxp
 
 [日本語](README.md)
 
-A Vector module with in-app switches for installation compatibility. **You do not need to select an APK in this app.** Install through your usual file manager, store, or ADB.
+A Vector module with in-app switches for installation compatibility. It applies to installs through file managers, stores, and ADB.
 
 1. Install the signed APK.
 2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Load the system hooks once.

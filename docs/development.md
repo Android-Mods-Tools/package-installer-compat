@@ -39,4 +39,12 @@
 - Play ストアの確認画面は `com.android.vending` の `PlayProtectDialogsActivity` でした。端末の `package_verifier_enable` を一時的に `0` にしても画面は出たため、設定は元に戻しました。
 - v0.2.12の個別対象版では、試験用パッケージでスイッチをオフにするとPlayプロテクトの確認画面が出て、オンにすると画面を経ずに通常の更新完了画面まで進みました。v0.2.13は設定の適用対象を全アプリに変更しています。APK署名検証、バージョン検査などは引き続き行われます。
 
+## v0.2.13 実機確認
+
+- Galaxy S26 Ultra `S948QOPS1BZK6` に署名済みAPKを `adb install --no-incremental -r --user 0` で完全上書きしました。VectorのログでAndroidシステム、Google Play ストア、Galaxy Storeへのv15ホット更新と、各フックの登録を確認しました。
+- APK選択欄がないこと、旧版の個別設定から全アプリ設定へ自動移行せず、署名変更・ダウングレード・アプリ検証の3スイッチがオフで始まることを画面で確認しました。
+- 試験用アプリの同一署名v3からv1への上書きは、ダウングレードがオフなら `INSTALL_FAILED_VERSION_DOWNGRADE`、オンなら成功しました。異なる署名のv1からv2への更新は、署名変更がオフなら `INSTALL_FAILED_UPDATE_INCOMPATIBLE`、オンなら成功しました。両方オンでは、異なる署名のv2から古いv1へ上書きできました。いずれも完全APKで実施しました。
+- アプリ検証を省略するスイッチがオンの間に試験用アプリを更新すると、`INSTALL_VERIFICATION_SKIPPED` が記録されました。この版でPlayプロテクトの確認画面自体を使った試験は未実施です。
+- 試験後は3スイッチをすべてオフに戻し、試験用アプリを削除しました。ストアからの実際の更新は未確認です。
+
 参照: [Androidのtarget SDK制限と公式例外](https://developer.android.com/about/versions/15/behavior-changes-all#minimum-target-api-level) · [AOSP InstallPackageHelper](https://android.googlesource.com/platform/frameworks/base/+/main/services/core/java/com/android/server/pm/InstallPackageHelper.java)
