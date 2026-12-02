@@ -44,6 +44,7 @@ class HookEntry : XposedModule() {
         }.keys
     }
     private val preparingSignaturePackage = ThreadLocal<String>()
+    private val preparingLowTargetRequest = ThreadLocal<Any>()
     @Volatile private var preferences: SharedPreferences? = null
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
@@ -51,8 +52,8 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
-        if (param.isFirstPackage && param.packageName == INSTALLER_PACKAGE &&
-            Application.getProcessName() == INSTALLER_PACKAGE) {
+        if (param.isFirstPackage && param.packageName in INSTALLER_PACKAGES &&
+            Application.getProcessName() == param.packageName) {
             registerInstallerUi(param.classLoader)
         } else if (param.isFirstPackage && param.packageName == GALAXY_STORE_PACKAGE) {
             runCatching { registerGalaxyStore(param.classLoader) }
@@ -73,7 +74,7 @@ class HookEntry : XposedModule() {
     override fun onHotReloaded(param: HotReloadedParam) {
         val loader = param.savedInstanceState as? ClassLoader ?: return
         val ready = if (param.isSystemServer) register(loader)
-            else if (param.processName == INSTALLER_PACKAGE) registerInstallerUi(loader)
+            else if (param.processName in INSTALLER_PACKAGES) registerInstallerUi(loader)
             else if (param.processName.startsWith(GALAXY_STORE_PACKAGE)) runCatching {
                 registerGalaxyStore(loader)
             }.getOrElse {
@@ -273,12 +274,16 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Modern installer error layout unsupported", it)
             false
         }
+        val dialog = runCatching { registerDialogErrorUi(loader) }.getOrElse {
+            Log.w(TAG, "Dialog installer error layout unsupported", it)
+            false
+        }
         val legacy = runCatching { registerLegacyErrorUi(loader) }.getOrElse {
             Log.w(TAG, "Legacy installer error layout unsupported", it)
             false
         }
-        if (modern || legacy) installerLoader = loader
-        return modern || legacy
+        if (modern || dialog || legacy) installerLoader = loader
+        return modern || dialog || legacy
     }
 
     private fun registerModernErrorUi(loader: ClassLoader): Boolean {
@@ -323,6 +328,37 @@ class HookEntry : XposedModule() {
         return true
     }
 
+    private fun registerDialogErrorUi(loader: ClassLoader): Boolean {
+        val fragment = loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallFailedFragment")
+        val failed = loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
+        val create = fragment.getDeclaredMethod("onCreateDialog", Bundle::class.java)
+        check(Dialog::class.java.isAssignableFrom(create.returnType))
+        val data = fragment.getDeclaredField("mDialogData").apply { isAccessible = true }
+        check(data.type == failed)
+        val legacyCode = failed.getDeclaredField("legacyCode").apply { isAccessible = true }
+        val statusMessage = failed.getDeclaredField("message").apply { isAccessible = true }
+        check(legacyCode.type == Int::class.javaPrimitiveType && statusMessage.type == String::class.java)
+
+        hook(create).setId("explain-dialog-install-error")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val result = chain.proceed()
+                if (explainsInstallErrors()) runCatching {
+                    val popup = result as? Dialog ?: return@runCatching
+                    val failure = data.get(chain.thisObject) ?: return@runCatching
+                    val reason = explain(popup.context, legacyCode.getInt(failure),
+                        statusMessage.get(failure) as? String) ?: return@runCatching
+                    popup.setOnShowListener {
+                        runCatching { showDetailedError(popup, reason) }
+                            .onFailure { Log.w(TAG, "Could not display install failure reason", it) }
+                    }
+                }.onFailure { Log.w(TAG, "Could not prepare install failure reason", it) }
+                result
+            }
+        Log.i(TAG, "INSTALL_ERROR_UI_READY dialog")
+        return true
+    }
+
     private fun registerLegacyErrorUi(loader: ClassLoader): Boolean {
         val activityClass = loader.loadClass("com.android.packageinstaller.InstallFailed")
         check(Activity::class.java.isAssignableFrom(activityClass))
@@ -341,23 +377,27 @@ class HookEntry : XposedModule() {
                     val code = activity.intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", -110)
                     val raw = activity.intent.getStringExtra("android.content.pm.extra.STATUS_MESSAGE")
                     val reason = explain(activity, code, raw) ?: return@runCatching
-                    val context = popup.context
-                    val ids = listOf("install_failed", "install_failed_blocked",
-                        "install_failed_conflict", "install_failed_incompatible", "install_failed_invalid_apk")
-                    val views = ids.mapNotNull { name ->
-                        context.resources.getIdentifier(name, "id", context.packageName)
-                            .takeIf { it != 0 }?.let { popup.findViewById<TextView>(it) }
-                    }
-                    val text = views.firstOrNull() ?: return@runCatching
-                    views.forEach { it.visibility = View.GONE }
-                    popup.setTitle(reason.first)
-                    text.text = reason.second
-                    text.visibility = View.VISIBLE
+                    showDetailedError(popup, reason)
                 }.onFailure { Log.w(TAG, "Could not display legacy install failure reason", it) }
                 result
             }
         Log.i(TAG, "INSTALL_ERROR_UI_READY legacy")
         return true
+    }
+
+    private fun showDetailedError(popup: Dialog, reason: Pair<String, String>) {
+        val context = popup.context
+        val ids = listOf("install_failed", "install_failed_blocked",
+            "install_failed_conflict", "install_failed_incompatible", "install_failed_invalid_apk")
+        val views = ids.mapNotNull { name ->
+            context.resources.getIdentifier(name, "id", context.packageName)
+                .takeIf { it != 0 }?.let { popup.findViewById<TextView>(it) }
+        }
+        val text = views.firstOrNull() ?: return
+        views.forEach { it.visibility = View.GONE }
+        popup.setTitle(reason.first)
+        text.text = reason.second
+        text.visibility = View.VISIBLE
     }
 
     private fun explain(context: Context, code: Int, raw: String?): Pair<String, String>? {
@@ -409,7 +449,7 @@ class HookEntry : XposedModule() {
         val handle = session.getDeclaredMethod("handleStartVerify")
         check(handle.returnType == Void.TYPE)
         val flags = session.getDeclaredField("mInstallFlags").apply { isAccessible = true }
-        check(flags.type == Int::class.javaPrimitiveType && !Modifier.isFinal(flags.modifiers))
+        check(flags.type == Int::class.javaPrimitiveType)
         val lite = session.getDeclaredField("mPackageLite").apply { isAccessible = true }
         check(lite.type.name == "android.content.pm.parsing.PackageLite")
         val name = lite.type.getDeclaredMethod("getPackageName")
@@ -422,7 +462,14 @@ class HookEntry : XposedModule() {
                 if (incoming == null || !skipsVerification()) return@intercept chain.proceed()
                 val previous = flags.getInt(instance)
                 if (previous and INSTALL_APEX != 0) return@intercept chain.proceed()
-                flags.setInt(instance, previous or INSTALL_DISABLE_VERIFICATION)
+                val applied = runCatching {
+                    flags.setInt(instance, previous or INSTALL_DISABLE_VERIFICATION)
+                    flags.getInt(instance) and INSTALL_DISABLE_VERIFICATION != 0
+                }.getOrDefault(false)
+                if (!applied) {
+                    runCatching { flags.setInt(instance, previous) }
+                    return@intercept chain.proceed()
+                }
                 try {
                     Log.i(TAG, "INSTALL_VERIFICATION_SKIPPED package=$incoming")
                     chain.proceed()
@@ -492,26 +539,48 @@ class HookEntry : XposedModule() {
         val args = request.getDeclaredField("mInstallArgs").apply { isAccessible = true }
         check(args.type.name == "com.android.server.pm.InstallArgs")
         val flags = args.type.getDeclaredField("mInstallFlags").apply { isAccessible = true }
-        check(flags.type == Int::class.javaPrimitiveType && !Modifier.isFinal(flags.modifiers))
+        check(flags.type == Int::class.javaPrimitiveType)
         val lowTargetMask = PackageManager::class.java
             .getDeclaredField("INSTALL_BYPASS_LOW_TARGET_SDK_BLOCK")
             .apply { isAccessible = true }.getInt(null)
-        val scopedFlag = TemporaryInstallFlag(args, flags, lowTargetMask)
+        val mutableFlags = !Modifier.isFinal(flags.modifiers)
+        val scopedFlag = if (mutableFlags) TemporaryInstallFlag(args, flags, lowTargetMask) else null
+
+        if (!mutableFlags) {
+            val getFlags = request.getDeclaredMethod("getInstallFlags")
+            check(getFlags.returnType == Int::class.javaPrimitiveType && getFlags.parameterCount == 0)
+            hook(getFlags).setId("legacy-sdk-request-flags")
+                .setExceptionMode(ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val original = chain.proceed()
+                    if (chain.thisObject === preparingLowTargetRequest.get() &&
+                        allowsLowTargetSdk() && original is Int) {
+                        original or lowTargetMask
+                    } else original
+                }
+        }
 
         hook(prepare).setId("legacy-sdk-package-prepare")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 if (!allowsLowTargetSdk()) return@intercept chain.proceed()
-                val change = runCatching { scopedFlag.addTo(chain.getArg(0)) }.getOrNull()
+                val requestObject = chain.getArg(0) ?: return@intercept chain.proceed()
+                val previous = preparingLowTargetRequest.get()
+                val change = scopedFlag?.let { runCatching { it.addTo(requestObject) }.getOrNull() }
+                if (!mutableFlags) preparingLowTargetRequest.set(requestObject)
                 try {
                     chain.proceed()
                 } finally {
+                    if (!mutableFlags) {
+                        if (previous == null) preparingLowTargetRequest.remove()
+                        else preparingLowTargetRequest.set(previous)
+                    }
                     if (change != null) runCatching { change.close() }.onFailure {
                         Log.w(TAG, "Could not restore the scoped install flag", it)
                     }
                 }
             }
-        Log.i(TAG, "INSTALL_COMPAT_HOOK_READY ${prepare.name}")
+        Log.i(TAG, "INSTALL_COMPAT_HOOK_READY ${prepare.name} ${if (mutableFlags) "mutable" else "getter"}")
         return true
     }
 
@@ -660,6 +729,8 @@ class HookEntry : XposedModule() {
         const val INSTALL_APEX = 0x20000
         const val INSTALL_DISABLE_VERIFICATION = 0x80000
         const val INSTALLER_PACKAGE = "com.google.android.packageinstaller"
+        const val AOSP_INSTALLER_PACKAGE = "com.android.packageinstaller"
+        val INSTALLER_PACKAGES = setOf(INSTALLER_PACKAGE, AOSP_INSTALLER_PACKAGE)
         const val GALAXY_STORE_PACKAGE = "com.sec.android.app.samsungapps"
         const val PLAY_STORE_PACKAGE = "com.android.vending"
     }

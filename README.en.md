@@ -1,6 +1,6 @@
 # Package Installer Compatibility
 
-Requires Android 17 (API 37) or later, root, and a Vector build supporting libxposed API 102.
+Requires Android 15 (API 35) or later, root, and a Vector build supporting libxposed API 102.
 
 [日本語](README.md)
 

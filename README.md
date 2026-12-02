@@ -1,6 +1,6 @@
 # Package Installer Compatibility
 
-Android 17（API 37）以降、root環境、libxposed API 102対応のVectorが必要です。
+Android 15（API 35）以降、root環境、libxposed API 102対応のVectorが必要です。
 
 [English](README.en.md)
 

@@ -1,5 +1,12 @@
 # 実装と検証範囲
 
+## Android 15・16対応（v0.2.16）
+
+- One UI 7 / Android 15の4ファーム（S24 Ultra `S928QOPS1BYI1`、Z Flip6 `F741QOPS1BYFC`、Z Fold6 `F956QOPS1BYH1`、A25 `A253QOPS1AYH2`）と、One UI 8 / Android 16の2ファーム（S24 Ultra `S928QOPS1DZH1`、A25 `A253QOPS1CZI2`）の `services.jar` を照合しました。パッケージ準備、署名照合、権限所有者の照合、検証セッションの対象メソッドが存在します。実行時にも引数・戻り値とフィールド型を確認し、一致しないフックは登録しません。
+- Android 15の `InstallArgs.mInstallFlags` はfinal、Android 16のSamsung版では可変です。Android 15では `InstallRequest.getInstallFlags()` の返り値を、現在準備中の要求だけに限って補正します。Android 16では既存の一時フラグ変更を使います。検証セッションのフラグがfinalでも、反映後の値を確認できた要求だけ処理し、終了時に元へ戻します。
+- AOSP系エミュレーターのAPI 35・36でv0.2.15検証APKを完全インストールし、設定画面が起動してスイッチを表示することを確認しました。両方の `services.jar` でも上記のメソッドと型を照合しました。エミュレーターにはVectorを導入していないため、AOSP上でフックが実際のインストール要求に適用されるかは未確認です。
+- API 35・36のGoogle Package Installerは `InstallationFragment` ではなく `InstallFailedFragment.onCreateDialog(Bundle)` と `InstallFailed` の詳細コードを使います。v0.2.16では表示後のダイアログ本文を書き換える経路を追加し、従来の `InstallFailed` Activityも維持します。純AOSPの `com.android.packageinstaller` も適用範囲に含めます。エラー画面の実表示はVector導入後に検証が必要です。
+
 ## インストールエラーの説明
 
 - Galaxy S26 Ultra `S948QOPS1BZK6` の `GooglePackageInstaller.apk` を解析しました。v2の `InstallRepository.setStageBasedOnResult` は公開ステータスと詳細なレガシーコード、システムのメッセージを `InstallFailed` へ渡します。`InstallationFragment.updateUI` は多くの詳細コードを汎用エラーへまとめていました。
@@ -9,7 +16,7 @@
 
 
 - Samsung Android 17の抽出済み `services.jar` から、`InstallPackageHelper.preparePackage(InstallRequest)` が低target SDK判定に使うフラグと、リクエスト専用の `InstallArgs` が可変であることを確認しました。抽出物のSHA-256は `f91580934cb971715a117ac640be05c62668c8a30a7d9c1d25f17243a924bce7` です。
-- Android 17エミュレーターのAOSPビルドでは同じ判定を確認しましたが、フラグのフィールドはfinalでした。この構造ではフックを登録しません。
+- Android 17エミュレーターのAOSPビルドでは同じ判定を確認しましたが、フラグのフィールドはfinalでした。v0.2.16からは、この構造でも `InstallRequest.getInstallFlags()` の返り値に、パッケージ準備処理中の対象リクエストに限り一時的にフラグを加えます。
 - スイッチはAPI 102のリモート設定で保存されます。モジュールはパッケージ準備処理が始まるときに値を参照し、その処理中だけ低target SDKの例外フラグを立てます。処理が終了すると、自分が立てたビットだけを元に戻します。元の戻り値と例外は維持します。
 - 0.2.2から設定と処理を低target SDKの互換性に限定しました。上書き更新では既存の低target SDK設定を引き継ぎます。
 - 初回はVectorがAndroidシステムにモジュールを読み込む必要があります。読み込み済みのモジュールは、対応するVectorが署名済みAPKの更新を検出するとホット更新を試みます。
