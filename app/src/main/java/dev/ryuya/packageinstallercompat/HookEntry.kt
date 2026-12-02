@@ -392,8 +392,42 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Downgrade check layout unsupported", it)
             false
         }
-        if (lowTargetReady || signatureReady || downgradeReady) hostLoader = loader
-        return lowTargetReady || signatureReady || downgradeReady
+        val verifierReady = runCatching { registerVerifierProbe(loader) }.getOrElse {
+            Log.w(TAG, "Verifier probe layout unsupported", it)
+            false
+        }
+        if (lowTargetReady || signatureReady || downgradeReady || verifierReady) hostLoader = loader
+        return lowTargetReady || signatureReady || downgradeReady || verifierReady
+    }
+
+    private fun registerVerifierProbe(loader: ClassLoader): Boolean {
+        val session = loader.loadClass("com.android.server.pm.VerifyingSession")
+        val handle = session.getDeclaredMethod("handleStartVerify")
+        check(handle.returnType == Void.TYPE)
+        val flags = session.getDeclaredField("mInstallFlags").apply { isAccessible = true }
+        check(flags.type == Int::class.javaPrimitiveType && !Modifier.isFinal(flags.modifiers))
+        val lite = session.getDeclaredField("mPackageLite").apply { isAccessible = true }
+        check(lite.type.name == "android.content.pm.parsing.PackageLite")
+        val name = lite.type.getDeclaredMethod("getPackageName")
+        check(name.returnType == String::class.java)
+        hook(handle).setId("fixture-verifier-probe")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val instance = chain.thisObject ?: return@intercept chain.proceed()
+                val incoming = runCatching { name.invoke(lite.get(instance)) as? String }.getOrNull()
+                if (incoming != "dev.ryuya.signingreplacement.fixture" ||
+                    selectedDowngradePackage() != incoming) return@intercept chain.proceed()
+                val previous = flags.getInt(instance)
+                flags.setInt(instance, previous or 0x80000)
+                try {
+                    Log.i(TAG, "VERIFIER_PROBE_APPLIED")
+                    chain.proceed()
+                } finally {
+                    flags.setInt(instance, previous)
+                }
+            }
+        Log.i(TAG, "VERIFIER_PROBE_READY")
+        return true
     }
 
     private fun registerDowngrade(loader: ClassLoader): Boolean {
