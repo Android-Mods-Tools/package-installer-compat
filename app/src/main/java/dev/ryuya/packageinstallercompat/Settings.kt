@@ -10,4 +10,5 @@ internal object Settings {
     const val DOWNGRADE_PACKAGE = "downgrade_package"
     const val DOWNGRADE_VERSION = "downgrade_version"
     const val DOWNGRADE_ENABLED = "downgrade_enabled"
+    const val SKIP_VERIFICATION = "skip_verification"
 }

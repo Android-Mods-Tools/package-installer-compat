@@ -24,6 +24,8 @@
     <string name="downgrade_pending">Checking the APK…</string>
     <string name="downgrade_invalid">Choose an older APK for an installed, non-system app without a shared UID.</string>
     <string name="downgrade_warning">Older app code may not understand data written by a newer version. Permission-model and sandbox downgrades remain blocked.</string>
+    <string name="skip_verification_title">Skip Play Protect prompt for selected apps</string>
+    <string name="skip_verification_detail">Off by default. Applies only to packages selected and enabled above. This skips install-time app verification; APK signature and package checks still run.</string>
     <string name="explain_errors_title">Explain install errors</string>
     <string name="explain_errors_detail">Show the actual failure reason in the system package installer. Apply this module to Package Installer in Vector.</string>
     <string name="error_signature_title">Signing certificate changed</string>

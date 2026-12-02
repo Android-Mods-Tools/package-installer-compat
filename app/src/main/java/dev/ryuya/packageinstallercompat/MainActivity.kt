@@ -69,6 +69,7 @@ class MainActivity : AppCompatActivity() {
         val downgradeChoose = findViewById<View>(R.id.downgrade_choose)
         val downgradeClear = findViewById<View>(R.id.downgrade_clear)
         val downgradeToggle = findViewById<MaterialSwitch>(R.id.downgrade_toggle)
+        val skipVerificationToggle = findViewById<MaterialSwitch>(R.id.skip_verification_toggle)
         signatureChoose.setOnClickListener {
             if (!packageManager.canRequestPackageInstalls()) {
                 startActivity(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -114,7 +115,6 @@ class MainActivity : AppCompatActivity() {
             signatureChoose.isEnabled = state.framework != null && !state.saving
             signatureClear.isEnabled = state.framework != null && !state.saving && state.signaturePackage != null
             signatureToggle.setOnCheckedChangeListener(null)
-            signatureToggle.setOnCheckedChangeListener(null)
             signatureToggle.isEnabled = state.framework != null && !state.saving && state.signaturePackage != null
             signatureToggle.isChecked = state.signatureEnabled
             signatureToggle.setOnCheckedChangeListener { _, enabled -> app.setSignatureEnabled(enabled) }
@@ -124,6 +124,12 @@ class MainActivity : AppCompatActivity() {
             downgradeToggle.isEnabled = state.framework != null && !state.saving && state.downgradePackage != null
             downgradeToggle.isChecked = state.downgradeEnabled
             downgradeToggle.setOnCheckedChangeListener { _, enabled -> app.setDowngradeEnabled(enabled) }
+            skipVerificationToggle.setOnCheckedChangeListener(null)
+            skipVerificationToggle.isEnabled = state.framework != null && !state.saving &&
+                ((state.signatureEnabled && state.signaturePackage != null) ||
+                    (state.downgradeEnabled && state.downgradePackage != null))
+            skipVerificationToggle.isChecked = state.skipVerification
+            skipVerificationToggle.setOnCheckedChangeListener { _, enabled -> app.setSkipVerification(enabled) }
             if (!state.saving) {
                 signatureStatus.text = if (state.signaturePackage != null && state.signatureSha256 != null) {
                     getString(R.string.signature_update_selected, state.signaturePackage, state.signatureSha256)

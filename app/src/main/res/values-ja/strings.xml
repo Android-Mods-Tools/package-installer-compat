@@ -24,6 +24,8 @@
     <string name="downgrade_pending">APKを確認中…</string>
     <string name="downgrade_invalid">インストール済みの通常アプリについて、古いAPKを選択してください。共有UIDを持つアプリは対象外です。</string>
     <string name="downgrade_warning">新しい版が書いたデータを古い版が読めない場合があります。権限モデルとサンドボックスのダウングレードは許可しません。</string>
+    <string name="skip_verification_title">選択したアプリのPlayプロテクト確認を省略</string>
+    <string name="skip_verification_detail">初期設定はオフです。上で選んで有効にしたパッケージだけに適用します。インストール時のアプリ検証を省略しますが、APKの署名やパッケージの検査は続きます。</string>
     <string name="explain_errors_title">インストールエラーの理由を表示</string>
     <string name="explain_errors_detail">標準インストーラーに詳しい失敗理由を表示します。Vectorで「パッケージインストーラー」も適用範囲に追加してください。</string>
     <string name="error_signature_title">署名が異なります</string>

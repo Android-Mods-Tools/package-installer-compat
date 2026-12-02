@@ -22,6 +22,7 @@ internal data class Connection(
     val downgradePackage: String? = null,
     val downgradeVersion: String? = null,
     val downgradeEnabled: Boolean = false,
+    val skipVerification: Boolean = false,
     val saving: Boolean = false,
     val saveFailed: Boolean = false,
 )
@@ -59,6 +60,7 @@ class CompatApplication : Application() {
                                 downgradePackage = settings.getString(Settings.DOWNGRADE_PACKAGE, null),
                                 downgradeVersion = settings.getString(Settings.DOWNGRADE_VERSION, null),
                                 downgradeEnabled = settings.getBoolean(Settings.DOWNGRADE_ENABLED, false),
+                                skipVerification = settings.getBoolean(Settings.SKIP_VERIFICATION, false),
                             )
                         }.getOrNull() ?: return@execute
                         main.post {
@@ -217,6 +219,26 @@ class CompatApplication : Application() {
                 if (preferences !== settings) return@post
                 connection.value = previous.copy(
                     downgradeEnabled = if (saved) enabled else previous.downgradeEnabled,
+                    saving = false,
+                    saveFailed = !saved,
+                )
+            }
+        }
+    }
+
+    internal fun setSkipVerification(enabled: Boolean) {
+        val settings = preferences ?: return
+        val previous = connection.value ?: return
+        if (previous.saving) return
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val saved = runCatching {
+                settings.edit().putBoolean(Settings.SKIP_VERIFICATION, enabled).commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences !== settings) return@post
+                connection.value = previous.copy(
+                    skipVerification = if (saved) enabled else previous.skipVerification,
                     saving = false,
                     saveFailed = !saved,
                 )

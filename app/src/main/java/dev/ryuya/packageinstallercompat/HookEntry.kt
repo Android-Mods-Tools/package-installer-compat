@@ -115,6 +115,15 @@ class HookEntry : XposedModule() {
         settings.getString(Settings.DOWNGRADE_PACKAGE, null)
     }.getOrNull()
 
+    private fun skipsVerificationFor(packageName: String): Boolean = runCatching {
+        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
+        if (!settings.getBoolean(Settings.SKIP_VERIFICATION, false)) return false
+        (settings.getBoolean(Settings.SIGNATURE_ENABLED, false) &&
+            settings.getString(Settings.SIGNATURE_PACKAGE, null) == packageName) ||
+            (settings.getBoolean(Settings.DOWNGRADE_ENABLED, false) &&
+                settings.getString(Settings.DOWNGRADE_PACKAGE, null) == packageName)
+    }.getOrDefault(false)
+
     private fun registerGalaxyStore(loader: ClassLoader): Boolean {
         val candidate = runCatching {
             loader.loadClass("com.samsung.android.game.cloudgame.sdk.k30.c")
@@ -392,15 +401,15 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Downgrade check layout unsupported", it)
             false
         }
-        val verifierReady = runCatching { registerVerifierProbe(loader) }.getOrElse {
-            Log.w(TAG, "Verifier probe layout unsupported", it)
+        val verifierReady = runCatching { registerSelectedVerificationBypass(loader) }.getOrElse {
+            Log.w(TAG, "Verification layout unsupported", it)
             false
         }
         if (lowTargetReady || signatureReady || downgradeReady || verifierReady) hostLoader = loader
         return lowTargetReady || signatureReady || downgradeReady || verifierReady
     }
 
-    private fun registerVerifierProbe(loader: ClassLoader): Boolean {
+    private fun registerSelectedVerificationBypass(loader: ClassLoader): Boolean {
         val session = loader.loadClass("com.android.server.pm.VerifyingSession")
         val handle = session.getDeclaredMethod("handleStartVerify")
         check(handle.returnType == Void.TYPE)
@@ -410,23 +419,23 @@ class HookEntry : XposedModule() {
         check(lite.type.name == "android.content.pm.parsing.PackageLite")
         val name = lite.type.getDeclaredMethod("getPackageName")
         check(name.returnType == String::class.java)
-        hook(handle).setId("fixture-verifier-probe")
+        hook(handle).setId("selected-verification-bypass")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 val instance = chain.thisObject ?: return@intercept chain.proceed()
                 val incoming = runCatching { name.invoke(lite.get(instance)) as? String }.getOrNull()
-                if (incoming != "dev.ryuya.signingreplacement.fixture" ||
-                    selectedDowngradePackage() != incoming) return@intercept chain.proceed()
+                if (incoming == null || !skipsVerificationFor(incoming)) return@intercept chain.proceed()
                 val previous = flags.getInt(instance)
-                flags.setInt(instance, previous or 0x80000)
+                if (previous and INSTALL_APEX != 0) return@intercept chain.proceed()
+                flags.setInt(instance, previous or INSTALL_DISABLE_VERIFICATION)
                 try {
-                    Log.i(TAG, "VERIFIER_PROBE_APPLIED")
+                    Log.i(TAG, "INSTALL_VERIFICATION_SKIPPED package=$incoming")
                     chain.proceed()
                 } finally {
                     flags.setInt(instance, previous)
                 }
             }
-        Log.i(TAG, "VERIFIER_PROBE_READY")
+        Log.i(TAG, "INSTALL_VERIFICATION_BYPASS_READY")
         return true
     }
 
@@ -594,6 +603,7 @@ class HookEntry : XposedModule() {
         const val UPDATE_INCOMPATIBLE = -7
         const val VERSION_DOWNGRADE = -25
         const val INSTALL_APEX = 0x20000
+        const val INSTALL_DISABLE_VERIFICATION = 0x80000
         const val INSTALLER_PACKAGE = "com.google.android.packageinstaller"
         const val GALAXY_STORE_PACKAGE = "com.sec.android.app.samsungapps"
         const val PLAY_STORE_PACKAGE = "com.android.vending"

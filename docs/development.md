@@ -33,6 +33,12 @@
 - Galaxy S26 Ultra `S948QOPS1BZK6` の `services.jar` では `PackageManagerService.verifyReplacingVersionCode(PackageInfoLite,long,int)` が `PackageManagerServiceUtils.checkDowngrade` の結果を `-25` として返します。`INSTALL_ALLOW_DOWNGRADE` 相当のフラグだけでは製品ビルドの非デバッグアプリを通せません。
 - 設定は署名変更とは独立し、選択したAPKのパッケージ名を保存します。既存・新規の双方が通常アプリで、共有UIDを持たず、新規のバージョンまたはリビジョンが古い場合のみ選択できます。署名も異なる場合は、同じ設定コミットで署名変更スイッチと対象パッケージを有効にします。
 - フックは戻り値が `-25` の場合に限り、対象パッケージと `PackageSetting` の型・システムアプリ・APEX・共有UIDの状態を検証して成功に変更します。分割APK情報の破損を示す失敗や他のエラーコードは変更しません。
-- 初期設定はオフです。ストアが古い版を提供する機能ではありません。試験結果は実機確認後に記録します。
+- 初期設定はオフです。ストアが古い版を提供する機能ではありません。試験用パッケージのv3から同一署名のv1へ、フルAPKで上書きできました。スイッチをオフに戻すと同じ要求は `INSTALL_FAILED_VERSION_DOWNGRADE` で拒否されました。異なる署名のv2を旧版として選ぶと署名変更スイッチも同時にオンになり、v3からv2へ上書きできました。
+
+## インストール時のアプリ検証
+
+- Galaxy S26 Ultra `S948QOPS1BZK6` の `VerifyingSession.handleStartVerify()` は検証開始前に `mInstallFlags` を参照します。対象の署名変更・ダウングレードスイッチがオンのパッケージに限り、処理中だけ `INSTALL_DISABLE_VERIFICATION` を立て、終了時に元の値へ戻します。APEXは対象外です。
+- Play ストアの確認画面は `com.android.vending` の `PlayProtectDialogsActivity` でした。端末の `package_verifier_enable` を一時的に `0` にしても画面は出たため、設定は元に戻しました。
+- 試験用パッケージで、フラグ適用前にはPlayプロテクトの確認画面が出て、フラグ適用後には通常の更新完了画面まで進みました。APK署名検証、バージョン検査などは引き続き行われます。
 
 参照: [Androidのtarget SDK制限と公式例外](https://developer.android.com/about/versions/15/behavior-changes-all#minimum-target-api-level) · [AOSP InstallPackageHelper](https://android.googlesource.com/platform/frameworks/base/+/main/services/core/java/com/android/server/pm/InstallPackageHelper.java)

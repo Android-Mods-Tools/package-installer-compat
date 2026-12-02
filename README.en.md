@@ -15,6 +15,8 @@ For an update signed with a new key, choose the APK under **Update with a new si
 
 To replace an app with an older version, choose its APK under **Install an older app version**. The switch bypasses ordinary version and revision downgrade rejection only for that package. When the selected APK also has a different signing certificate, the app enables the signature switch at the same time. System apps, shared UIDs, APEX, permission-model downgrades, and sandbox downgrades remain excluded. Older code may not understand data written by a newer version.
 
+**Skip Play Protect prompt for selected apps** defaults to off. When enabled, install-time app verification is skipped only for packages selected and enabled in the signature or downgrade sections. APK signature and package checks still run.
+
 The same switch covers device-side certificate matching in Galaxy Store and Google Play Store for the selected package. Updates still depend on each store offering the release; server-side eligibility is outside this hook.
 
 **Explain install errors** defaults to on. When scoped to Package Installer, it shows distinct reasons for signature conflicts, version downgrades, deprecated target SDKs, incompatible Android versions, missing storage or split APKs, and other failures. An app remaining in another user or work profile is presented as a possibility when the package already exists. Unknown failures retain the system code and detail. This feature changes only the displayed error.
