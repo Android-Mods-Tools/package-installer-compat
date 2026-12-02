@@ -389,6 +389,9 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Signature update layout unsupported", it)
             false
         }
+        if (signatureReady) runCatching { registerOwnedPermissionUpdate(loader) }.onFailure {
+            Log.w(TAG, "Own-permission update layout unsupported", it)
+        }
         val downgradeReady = runCatching { registerDowngrade(loader) }.getOrElse {
             Log.w(TAG, "Downgrade check layout unsupported", it)
             false
@@ -587,6 +590,66 @@ class HookEntry : XposedModule() {
             }
 
         Log.i(TAG, "SIGNATURE_UPDATE_HOOK_READY")
+        return true
+    }
+
+    private fun registerOwnedPermissionUpdate(loader: ClassLoader): Boolean {
+        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
+        val parsed = loader.loadClass("com.android.internal.pm.parsing.pkg.ParsedPackage")
+        val permissionCheck = runCatching {
+            helper.getDeclaredMethod("doesSignatureMatchForPermissions", String::class.java, parsed,
+                Int::class.javaPrimitiveType)
+        }.getOrNull() ?: helper.declaredMethods.singleOrNull { method ->
+            method.returnType == Boolean::class.javaPrimitiveType &&
+                method.parameterTypes.contentEquals(arrayOf(String::class.java, parsed,
+                    Int::class.javaPrimitiveType))
+        } ?: error("Permission signature check not found")
+        check(permissionCheck.returnType == Boolean::class.javaPrimitiveType)
+        val getName = parsed.getMethod("getPackageName")
+        val getSharedUserId = parsed.getMethod("getSharedUserId")
+        check(getName.returnType == String::class.java &&
+            getSharedUserId.returnType == String::class.java)
+
+        val service = loader.loadClass("com.android.server.pm.PackageManagerService")
+        val pm = helper.getDeclaredField("mPm").apply { isAccessible = true }
+        check(pm.type == service)
+        val settings = service.getDeclaredField("mSettings").apply { isAccessible = true }
+        check(settings.type.name == "com.android.server.pm.Settings")
+        val packageSetting = loader.loadClass("com.android.server.pm.PackageSetting")
+        val lookup = settings.type.getDeclaredMethod("getPackageLPr", String::class.java)
+        check(lookup.returnType == packageSetting)
+        val isSystem = packageSetting.getDeclaredMethod("isSystem")
+        val isApex = packageSetting.getDeclaredMethod("isApex")
+        val hasSharedUser = packageSetting.getDeclaredMethod("hasSharedUser")
+        check(listOf(isSystem, isApex, hasSharedUser).all {
+            it.returnType == Boolean::class.javaPrimitiveType && it.parameterCount == 0
+        })
+
+        hook(permissionCheck).setId("global-own-permission-signature")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val result = chain.proceed()
+                if (result != false || !allowsSignatureUpdate()) return@intercept result
+                val owner = chain.getArg(0) as? String ?: return@intercept result
+                val incomingPackage = chain.getArg(1) ?: return@intercept result
+                val incoming = runCatching { getName.invoke(incomingPackage) as? String }.getOrNull()
+                    ?: return@intercept result
+                if (owner != incoming || incoming != preparingSignaturePackage.get()) {
+                    return@intercept result
+                }
+                val eligible = runCatching {
+                    val sharedUserId = getSharedUserId.invoke(incomingPackage) as? String
+                    if (!sharedUserId.isNullOrBlank()) return@runCatching false
+                    val existing = lookup.invoke(settings.get(pm.get(chain.thisObject)), owner)
+                        ?: return@runCatching false
+                    isSystem.invoke(existing) == false && isApex.invoke(existing) == false &&
+                        hasSharedUser.invoke(existing) == false
+                }.getOrDefault(false)
+                if (!eligible) return@intercept result
+                Log.i(TAG, "OWN_PERMISSION_SIGNATURE_ALLOWED package=$incoming")
+                true
+            }
+        Log.i(TAG, "OWN_PERMISSION_SIGNATURE_HOOK_READY ${permissionCheck.name}")
         return true
     }
 
