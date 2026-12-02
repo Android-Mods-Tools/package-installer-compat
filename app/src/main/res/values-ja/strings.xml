@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">インストールエラーの詳細表示と、選択したアプリの署名変更を伴う更新を補助します。</string>
+    <string name="description">インストールエラーを詳しく表示し、選択したアプリの署名変更やダウングレードを補助します。</string>
     <string name="allow_old_sdk">低いtarget SDKのインストールを許可</string>
     <string name="low_target_detail">target SDKが古いことだけを理由に拒否されたAPKを許可します。</string>
     <string name="connection_required">Vectorでこのモジュールを「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Play ストア」に適用してください。システム側のフックは初回だけフレームワークの再読み込みが必要です。</string>
@@ -15,6 +15,15 @@
     <string name="signature_update_invalid">このAPKはデータを維持した上書き更新に使えません。インストール済みで、共有UIDを使っていないことを確認してください。</string>
     <string name="signature_update_pending">APKを確認中…</string>
     <string name="signature_update_permission">このアプリからのインストールを許可してから、APKをもう一度選択してください。</string>
+    <string name="downgrade_title">古いアプリ版を上書き</string>
+    <string name="downgrade_enable">このパッケージのダウングレードを許可</string>
+    <string name="downgrade_none">古いAPKを選択してください。対象はそのパッケージだけで、初期設定はオフです。</string>
+    <string name="downgrade_selected">%1$s\nバージョンコード: %2$s\nスイッチがオンの間、このパッケージを古い版で上書きできます。</string>
+    <string name="downgrade_choose">古いAPKを選択</string>
+    <string name="downgrade_clear">無効にする</string>
+    <string name="downgrade_pending">APKを確認中…</string>
+    <string name="downgrade_invalid">インストール済みの通常アプリについて、古いAPKを選択してください。共有UIDを持つアプリは対象外です。</string>
+    <string name="downgrade_warning">新しい版が書いたデータを古い版が読めない場合があります。権限モデルとサンドボックスのダウングレードは許可しません。</string>
     <string name="explain_errors_title">インストールエラーの理由を表示</string>
     <string name="explain_errors_detail">標準インストーラーに詳しい失敗理由を表示します。Vectorで「パッケージインストーラー」も適用範囲に追加してください。</string>
     <string name="error_signature_title">署名が異なります</string>

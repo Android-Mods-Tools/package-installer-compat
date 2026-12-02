@@ -7,4 +7,7 @@ internal object Settings {
     const val SIGNATURE_SHA256 = "signature_sha256"
     const val SIGNATURE_ENABLED = "signature_enabled"
     const val EXPLAIN_INSTALL_ERRORS = "explain_install_errors"
+    const val DOWNGRADE_PACKAGE = "downgrade_package"
+    const val DOWNGRADE_VERSION = "downgrade_version"
+    const val DOWNGRADE_ENABLED = "downgrade_enabled"
 }

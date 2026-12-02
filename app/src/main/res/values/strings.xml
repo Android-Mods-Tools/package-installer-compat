@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">Explain install errors and allow selected app updates with a new signing key.</string>
+    <string name="description">Explain install errors and allow selected app signature changes or downgrades.</string>
     <string name="allow_old_sdk">Allow low target SDK installs</string>
     <string name="low_target_detail">Allows APKs rejected only because their target SDK is too old.</string>
     <string name="connection_required">Enable this module for Android System, Package Installer, Galaxy Store, and Play Store in Vector. Reload the framework once to activate system hooks.</string>
@@ -15,6 +15,15 @@
     <string name="signature_update_invalid">This APK cannot be used for an in-place update. Check that the app is installed and has no shared UID.</string>
     <string name="signature_update_pending">Checking APK…</string>
     <string name="signature_update_permission">Allow this app to install unknown apps, then select the APK again.</string>
+    <string name="downgrade_title">Install an older app version</string>
+    <string name="downgrade_enable">Allow downgrades for this package</string>
+    <string name="downgrade_none">Choose an older APK. The switch applies only to its package and is off by default.</string>
+    <string name="downgrade_selected">%1$s\nVersion code: %2$s\nThis package may be replaced by an older version while the switch is on.</string>
+    <string name="downgrade_choose">Choose older APK</string>
+    <string name="downgrade_clear">Turn off</string>
+    <string name="downgrade_pending">Checking the APK…</string>
+    <string name="downgrade_invalid">Choose an older APK for an installed, non-system app without a shared UID.</string>
+    <string name="downgrade_warning">Older app code may not understand data written by a newer version. Permission-model and sandbox downgrades remain blocked.</string>
     <string name="explain_errors_title">Explain install errors</string>
     <string name="explain_errors_detail">Show the actual failure reason in the system package installer. Apply this module to Package Installer in Vector.</string>
     <string name="error_signature_title">Signing certificate changed</string>

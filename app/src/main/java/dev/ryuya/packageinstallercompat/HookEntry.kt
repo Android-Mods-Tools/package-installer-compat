@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Process
 import android.util.Log
+import android.util.Pair as AndroidPair
 import android.view.View
 import android.widget.TextView
 import io.github.libxposed.api.XposedInterface.ExceptionMode
@@ -107,6 +108,12 @@ class HookEntry : XposedModule() {
         val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
         settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true)
     }.getOrDefault(true)
+
+    private fun selectedDowngradePackage(): String? = runCatching {
+        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
+        if (!settings.getBoolean(Settings.DOWNGRADE_ENABLED, false)) return null
+        settings.getString(Settings.DOWNGRADE_PACKAGE, null)
+    }.getOrNull()
 
     private fun registerGalaxyStore(loader: ClassLoader): Boolean {
         val candidate = runCatching {
@@ -381,8 +388,60 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Signature update layout unsupported", it)
             false
         }
-        if (lowTargetReady || signatureReady) hostLoader = loader
-        return lowTargetReady || signatureReady
+        val downgradeReady = runCatching { registerDowngrade(loader) }.getOrElse {
+            Log.w(TAG, "Downgrade check layout unsupported", it)
+            false
+        }
+        if (lowTargetReady || signatureReady || downgradeReady) hostLoader = loader
+        return lowTargetReady || signatureReady || downgradeReady
+    }
+
+    private fun registerDowngrade(loader: ClassLoader): Boolean {
+        val service = loader.loadClass("com.android.server.pm.PackageManagerService")
+        val packageInfo = loader.loadClass("android.content.pm.PackageInfoLite")
+        val verify = service.getDeclaredMethod("verifyReplacingVersionCode", packageInfo,
+            Long::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        check(verify.returnType == AndroidPair::class.java)
+        val packageName = packageInfo.getField("packageName")
+        check(packageName.type == String::class.java)
+        val settings = service.getDeclaredField("mSettings").apply { isAccessible = true }
+        check(settings.type.name == "com.android.server.pm.Settings")
+        val packageSetting = loader.loadClass("com.android.server.pm.PackageSetting")
+        val lookup = settings.type.getDeclaredMethod("getPackageLPr", String::class.java)
+        check(lookup.returnType == packageSetting)
+        val isSystem = packageSetting.getDeclaredMethod("isSystem")
+        val isApex = packageSetting.getDeclaredMethod("isApex")
+        val hasSharedUser = packageSetting.getDeclaredMethod("hasSharedUser")
+        check(listOf(isSystem, isApex, hasSharedUser).all {
+            it.returnType == Boolean::class.javaPrimitiveType && it.parameterCount == 0
+        })
+
+        hook(verify).setId("selected-version-downgrade")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val result = chain.proceed()
+                val pair = result as? AndroidPair<*, *> ?: return@intercept result
+                if (pair.first != VERSION_DOWNGRADE) return@intercept result
+                val selected = selectedDowngradePackage() ?: return@intercept result
+                val incoming = runCatching { packageName.get(chain.getArg(0)) as? String }.getOrNull()
+                if (incoming != selected) return@intercept result
+                val flags = chain.getArg(2) as? Int ?: return@intercept result
+                if (flags and INSTALL_APEX != 0 ||
+                    (pair.second as? String)?.contains("corrupt", ignoreCase = true) == true) {
+                    return@intercept result
+                }
+                val eligible = runCatching {
+                    val existing = lookup.invoke(settings.get(chain.thisObject), selected)
+                        ?: return@runCatching false
+                    isSystem.invoke(existing) == false && isApex.invoke(existing) == false &&
+                        hasSharedUser.invoke(existing) == false
+                }.getOrDefault(false)
+                if (!eligible) return@intercept result
+                Log.i(TAG, "VERSION_DOWNGRADE_ALLOWED package=$selected")
+                AndroidPair.create(1, null)
+            }
+        Log.i(TAG, "VERSION_DOWNGRADE_HOOK_READY")
+        return true
     }
 
     private fun registerLowTargetSdk(loader: ClassLoader): Boolean {
@@ -499,6 +558,8 @@ class HookEntry : XposedModule() {
     private companion object {
         const val TAG = "PackageInstallerCompat"
         const val UPDATE_INCOMPATIBLE = -7
+        const val VERSION_DOWNGRADE = -25
+        const val INSTALL_APEX = 0x20000
         const val INSTALLER_PACKAGE = "com.google.android.packageinstaller"
         const val GALAXY_STORE_PACKAGE = "com.sec.android.app.samsungapps"
         const val PLAY_STORE_PACKAGE = "com.android.vending"

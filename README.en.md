@@ -13,6 +13,8 @@ A Vector module that handles low target SDK APKs, updates to apps signed with a 
 
 For an update signed with a new key, choose the APK under **Update with a new signature**. The app shows the package name and certificate, enables the selected package, and opens Android's installer. While the switch is on, an update to that package can use any new certificate fingerprint. Turn it off after use.
 
+To replace an app with an older version, choose its APK under **Install an older app version**. The switch bypasses ordinary version and revision downgrade rejection only for that package. When the selected APK also has a different signing certificate, the app enables the signature switch at the same time. System apps, shared UIDs, APEX, permission-model downgrades, and sandbox downgrades remain excluded. Older code may not understand data written by a newer version.
+
 The same switch covers device-side certificate matching in Galaxy Store and Google Play Store for the selected package. Updates still depend on each store offering the release; server-side eligibility is outside this hook.
 
 **Explain install errors** defaults to on. When scoped to Package Installer, it shows distinct reasons for signature conflicts, version downgrades, deprecated target SDKs, incompatible Android versions, missing storage or split APKs, and other failures. An app remaining in another user or work profile is presented as a possibility when the package already exists. Unknown failures retain the system code and detail. This feature changes only the displayed error.

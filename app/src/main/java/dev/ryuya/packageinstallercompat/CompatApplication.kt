@@ -19,6 +19,9 @@ internal data class Connection(
     val signatureSha256: String? = null,
     val signatureEnabled: Boolean = false,
     val explainInstallErrors: Boolean = true,
+    val downgradePackage: String? = null,
+    val downgradeVersion: String? = null,
+    val downgradeEnabled: Boolean = false,
     val saving: Boolean = false,
     val saveFailed: Boolean = false,
 )
@@ -53,6 +56,9 @@ class CompatApplication : Application() {
                                 signatureSha256 = settings.getString(Settings.SIGNATURE_SHA256, null),
                                 signatureEnabled = settings.getBoolean(Settings.SIGNATURE_ENABLED, false),
                                 explainInstallErrors = settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true),
+                                downgradePackage = settings.getString(Settings.DOWNGRADE_PACKAGE, null),
+                                downgradeVersion = settings.getString(Settings.DOWNGRADE_VERSION, null),
+                                downgradeEnabled = settings.getBoolean(Settings.DOWNGRADE_ENABLED, false),
                             )
                         }.getOrNull() ?: return@execute
                         main.post {
@@ -156,6 +162,61 @@ class CompatApplication : Application() {
                 if (preferences !== settings) return@post
                 connection.value = previous.copy(
                     explainInstallErrors = if (saved) enabled else previous.explainInstallErrors,
+                    saving = false,
+                    saveFailed = !saved,
+                )
+            }
+        }
+    }
+
+    internal fun setDowngradeTarget(packageName: String?, version: String?, newSignatureSha256: String? = null) {
+        val settings = preferences ?: return
+        val previous = connection.value ?: return
+        if (previous.saving) return
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val enabled = packageName != null && version != null
+            val enableSignature = enabled && newSignatureSha256 != null
+            val saved = runCatching {
+                val edit = settings.edit()
+                    .putString(Settings.DOWNGRADE_PACKAGE, packageName)
+                    .putString(Settings.DOWNGRADE_VERSION, version)
+                    .putBoolean(Settings.DOWNGRADE_ENABLED, enabled)
+                if (enableSignature) edit
+                    .putString(Settings.SIGNATURE_PACKAGE, packageName)
+                    .putString(Settings.SIGNATURE_SHA256, newSignatureSha256)
+                    .putBoolean(Settings.SIGNATURE_ENABLED, true)
+                edit.commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences !== settings) return@post
+                connection.value = previous.copy(
+                    downgradePackage = if (saved) packageName else previous.downgradePackage,
+                    downgradeVersion = if (saved) version else previous.downgradeVersion,
+                    downgradeEnabled = if (saved) enabled else previous.downgradeEnabled,
+                    signaturePackage = if (saved && enableSignature) packageName else previous.signaturePackage,
+                    signatureSha256 = if (saved && enableSignature) newSignatureSha256 else previous.signatureSha256,
+                    signatureEnabled = if (saved && enableSignature) true else previous.signatureEnabled,
+                    saving = false,
+                    saveFailed = !saved,
+                )
+            }
+        }
+    }
+
+    internal fun setDowngradeEnabled(enabled: Boolean) {
+        val settings = preferences ?: return
+        val previous = connection.value ?: return
+        if (previous.saving || previous.downgradePackage == null) return
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val saved = runCatching {
+                settings.edit().putBoolean(Settings.DOWNGRADE_ENABLED, enabled).commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences !== settings) return@post
+                connection.value = previous.copy(
+                    downgradeEnabled = if (saved) enabled else previous.downgradeEnabled,
                     saving = false,
                     saveFailed = !saved,
                 )

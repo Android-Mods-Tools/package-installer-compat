@@ -28,4 +28,11 @@
 - Galaxy S26 Ultra（One UI 9、`S948QOPS1BZK6`）にVectorのホット更新で導入しました。異なる署名の試験APKを旧版へ通常上書きすると `INSTALL_FAILED_UPDATE_INCOMPATIBLE` でした。対象パッケージを選択してスイッチをオンにすると新版へ上書きでき、UID `10767` とアプリ内の試験データが残りました。
 - 表示中の証明書指紋とは別の鍵で署名した次の版も、スイッチのオンで上書きできました。オフでは同じ要求が署名不一致で拒否され、旧版とデータが維持されました。スイッチがオンでも、選択外のパッケージの異署名更新は拒否されました。
 
+## バージョンのダウングレード
+
+- Galaxy S26 Ultra `S948QOPS1BZK6` の `services.jar` では `PackageManagerService.verifyReplacingVersionCode(PackageInfoLite,long,int)` が `PackageManagerServiceUtils.checkDowngrade` の結果を `-25` として返します。`INSTALL_ALLOW_DOWNGRADE` 相当のフラグだけでは製品ビルドの非デバッグアプリを通せません。
+- 設定は署名変更とは独立し、選択したAPKのパッケージ名を保存します。既存・新規の双方が通常アプリで、共有UIDを持たず、新規のバージョンまたはリビジョンが古い場合のみ選択できます。署名も異なる場合は、同じ設定コミットで署名変更スイッチと対象パッケージを有効にします。
+- フックは戻り値が `-25` の場合に限り、対象パッケージと `PackageSetting` の型・システムアプリ・APEX・共有UIDの状態を検証して成功に変更します。分割APK情報の破損を示す失敗や他のエラーコードは変更しません。
+- 初期設定はオフです。ストアが古い版を提供する機能ではありません。試験結果は実機確認後に記録します。
+
 参照: [Androidのtarget SDK制限と公式例外](https://developer.android.com/about/versions/15/behavior-changes-all#minimum-target-api-level) · [AOSP InstallPackageHelper](https://android.googlesource.com/platform/frameworks/base/+/main/services/core/java/com/android/server/pm/InstallPackageHelper.java)
