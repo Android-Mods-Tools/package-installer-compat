@@ -53,6 +53,7 @@ class CompatApplication : Application() {
                                     Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false),
                             )
                         }.getOrNull() ?: return@execute
+                        runCatching { RemoteFlags.write(bound, RemoteFlags.from(loaded.second)) }
                         main.post {
                             if (service === bound) {
                                 preferences = loaded.first
@@ -87,28 +88,45 @@ class CompatApplication : Application() {
 
     private fun save(key: String, enabled: Boolean) {
         val settings = preferences ?: return
+        val bound = service ?: return
         val previous = connection.value ?: return
         if (previous.saving) return
         connection.value = previous.copy(saving = true, saveFailed = false)
         worker.execute {
-            val saved = runCatching { settings.edit().putBoolean(key, enabled).commit() }
-                .getOrDefault(false)
+            val updated = previous.copy(
+                allowLowTargetSdk = if (key == Settings.ALLOW_LOW_TARGET_SDK)
+                    enabled else previous.allowLowTargetSdk,
+                explainInstallErrors = if (key == Settings.EXPLAIN_INSTALL_ERRORS)
+                    enabled else previous.explainInstallErrors,
+                globalSignatureEnabled = if (key == Settings.GLOBAL_SIGNATURE_ENABLED)
+                    enabled else previous.globalSignatureEnabled,
+                globalDowngradeEnabled = if (key == Settings.GLOBAL_DOWNGRADE_ENABLED)
+                    enabled else previous.globalDowngradeEnabled,
+                globalVerificationSkipEnabled = if (key == Settings.GLOBAL_VERIFICATION_SKIP_ENABLED)
+                    enabled else previous.globalVerificationSkipEnabled,
+            )
+            val oldEnabled = when (key) {
+                Settings.ALLOW_LOW_TARGET_SDK -> previous.allowLowTargetSdk
+                Settings.EXPLAIN_INSTALL_ERRORS -> previous.explainInstallErrors
+                Settings.GLOBAL_SIGNATURE_ENABLED -> previous.globalSignatureEnabled
+                Settings.GLOBAL_DOWNGRADE_ENABLED -> previous.globalDowngradeEnabled
+                else -> previous.globalVerificationSkipEnabled
+            }
+            var prefsSaved = false
+            val saved = runCatching {
+                prefsSaved = settings.edit().putBoolean(key, enabled).commit()
+                if (!prefsSaved) return@runCatching false
+                RemoteFlags.write(bound, RemoteFlags.from(updated))
+                true
+            }.getOrDefault(false)
+            if (prefsSaved && !saved) {
+                runCatching { settings.edit().putBoolean(key, oldEnabled).commit() }
+                runCatching { RemoteFlags.write(bound, RemoteFlags.from(previous)) }
+            }
             main.post {
                 if (preferences !== settings) return@post
-                connection.value = previous.copy(
-                    allowLowTargetSdk = if (saved && key == Settings.ALLOW_LOW_TARGET_SDK)
-                        enabled else previous.allowLowTargetSdk,
-                    explainInstallErrors = if (saved && key == Settings.EXPLAIN_INSTALL_ERRORS)
-                        enabled else previous.explainInstallErrors,
-                    globalSignatureEnabled = if (saved && key == Settings.GLOBAL_SIGNATURE_ENABLED)
-                        enabled else previous.globalSignatureEnabled,
-                    globalDowngradeEnabled = if (saved && key == Settings.GLOBAL_DOWNGRADE_ENABLED)
-                        enabled else previous.globalDowngradeEnabled,
-                    globalVerificationSkipEnabled = if (saved && key == Settings.GLOBAL_VERIFICATION_SKIP_ENABLED)
-                        enabled else previous.globalVerificationSkipEnabled,
-                    saving = false,
-                    saveFailed = !saved,
-                )
+                connection.value = (if (saved) updated else previous).copy(
+                    saving = false, saveFailed = !saved)
             }
         }
     }

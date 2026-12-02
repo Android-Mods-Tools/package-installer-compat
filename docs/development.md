@@ -1,10 +1,18 @@
 # 実装と検証範囲
 
+## Android 15・16のAOSP系実行試験（v0.2.17）
+
+- Android 15 / API 35とAndroid 16 / API 36のGoogle APIsエミュレーターにMagisk 30.7、Vector 2.2、署名済みモジュールを導入しました。対象は各使い捨てAVDの`system_server`とGoogle Package Installerだけです。AOSP系の実行時に低target SDK、署名変更、同一アプリ権限、ダウングレード、インストール検証のフックが登録されました。旧インストーラーのダイアログと従来のエラー画面へのフックも登録されました。
+- 低target SDK 22の試験APKは、スイッチがオフなら両OSで`INSTALL_FAILED_DEPRECATED_SDK_VERSION`、オンなら完全APKで導入成功、再びオフにすると拒否に戻りました。どの切り替えもシステム再起動なしです。
+- 別の証明書で署名した上位版は、署名変更オフで`INSTALL_FAILED_UPDATE_INCOMPATIBLE`、オンで上書き成功でした。下位版はダウングレードオフで`INSTALL_FAILED_VERSION_DOWNGRADE`、オンで上書き成功でした。署名変更とダウングレードが重なる更新も、両方オンで成功しました。両スイッチをオフに戻すと各拒否が復活しました。両OSとも完全APKで確認しました。
+- Vector 2.2では`system_server`にリモート設定の変更通知が届かない場合があり、設定画面上は切り替わっても旧値が再起動まで残りました。v0.2.17ではアプリが設定保存時に共有ファイルへ1バイトの状態を記録し、`system_server`が最大250ms間隔でその値を読み直します。ファイルが使えない環境では従来のリモート設定へ戻ります。補助プロセスは常駐させません。Vectorの原因は[上流の報告 #1083](https://github.com/JingMatrix/Vector/issues/1083)に記録されています。
+- AOSP系でフック登録は確認しましたが、エラー画面の見た目、Playプロテクト画面、実ストア経由の更新は未検証です。One UI 7・8のファーム解析は静的照合であり、当該端末での実行試験ではありません。
+
 ## Android 15・16対応（v0.2.16）
 
 - One UI 7 / Android 15の4ファーム（S24 Ultra `S928QOPS1BYI1`、Z Flip6 `F741QOPS1BYFC`、Z Fold6 `F956QOPS1BYH1`、A25 `A253QOPS1AYH2`）と、One UI 8 / Android 16の2ファーム（S24 Ultra `S928QOPS1DZH1`、A25 `A253QOPS1CZI2`）の `services.jar` を照合しました。パッケージ準備、署名照合、権限所有者の照合、検証セッションの対象メソッドが存在します。実行時にも引数・戻り値とフィールド型を確認し、一致しないフックは登録しません。
 - Android 15の `InstallArgs.mInstallFlags` はfinal、Android 16のSamsung版では可変です。Android 15では `InstallRequest.getInstallFlags()` の返り値を、現在準備中の要求だけに限って補正します。Android 16では既存の一時フラグ変更を使います。検証セッションのフラグがfinalでも、反映後の値を確認できた要求だけ処理し、終了時に元へ戻します。
-- AOSP系エミュレーターのAPI 35・36でv0.2.15検証APKを完全インストールし、設定画面が起動してスイッチを表示することを確認しました。両方の `services.jar` でも上記のメソッドと型を照合しました。エミュレーターにはVectorを導入していないため、AOSP上でフックが実際のインストール要求に適用されるかは未確認です。
+- AOSP系エミュレーターのAPI 35・36でv0.2.15検証APKを完全インストールし、設定画面が起動してスイッチを表示することを確認しました。両方の `services.jar` でも上記のメソッドと型を照合しました。この段階ではエミュレーターにVectorを導入していませんでした。v0.2.17で実行試験を追加しました。
 - API 35・36のGoogle Package Installerは `InstallationFragment` ではなく `InstallFailedFragment.onCreateDialog(Bundle)` と `InstallFailed` の詳細コードを使います。v0.2.16では表示後のダイアログ本文を書き換える経路を追加し、従来の `InstallFailed` Activityも維持します。純AOSPの `com.android.packageinstaller` も適用範囲に含めます。エラー画面の実表示はVector導入後に検証が必要です。
 
 ## インストールエラーの説明

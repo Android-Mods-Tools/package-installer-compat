@@ -9,6 +9,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import android.util.Pair as AndroidPair
 import android.view.View
@@ -46,6 +47,8 @@ class HookEntry : XposedModule() {
     private val preparingSignaturePackage = ThreadLocal<String>()
     private val preparingLowTargetRequest = ThreadLocal<Any>()
     @Volatile private var preferences: SharedPreferences? = null
+    @Volatile private var remoteFlags = RemoteFlags.MISSING
+    @Volatile private var remoteFlagsReadAt = 0L
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
         register(param.classLoader)
@@ -94,30 +97,41 @@ class HookEntry : XposedModule() {
         }
     }
 
-    private fun allowsLowTargetSdk(): Boolean = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getBoolean(Settings.ALLOW_LOW_TARGET_SDK, false)
-    }.getOrDefault(false)
+    private fun remoteFlag(bit: Int): Boolean? {
+        if (Process.myUid() != Process.SYSTEM_UID) return null
+        val now = SystemClock.elapsedRealtime()
+        if (now - remoteFlagsReadAt >= 250L || remoteFlagsReadAt == 0L) {
+            synchronized(this) {
+                if (now - remoteFlagsReadAt >= 250L || remoteFlagsReadAt == 0L) {
+                    remoteFlags = runCatching { RemoteFlags.read(::openRemoteFile) }
+                        .getOrDefault(RemoteFlags.MISSING)
+                    remoteFlagsReadAt = now
+                }
+            }
+        }
+        return remoteFlags.takeIf { it != RemoteFlags.MISSING }?.let { it and bit != 0 }
+    }
 
-    private fun allowsSignatureUpdate(): Boolean = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getBoolean(Settings.GLOBAL_SIGNATURE_ENABLED, false)
-    }.getOrDefault(false)
+    private fun preference(key: String, default: Boolean, bit: Int): Boolean =
+        remoteFlag(bit) ?: runCatching {
+            val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
+            settings.getBoolean(key, default)
+        }.getOrDefault(default)
 
-    private fun explainsInstallErrors(): Boolean = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true)
-    }.getOrDefault(true)
+    private fun allowsLowTargetSdk(): Boolean =
+        preference(Settings.ALLOW_LOW_TARGET_SDK, false, RemoteFlags.LOW_TARGET)
 
-    private fun allowsDowngrade(): Boolean = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getBoolean(Settings.GLOBAL_DOWNGRADE_ENABLED, false)
-    }.getOrDefault(false)
+    private fun allowsSignatureUpdate(): Boolean =
+        preference(Settings.GLOBAL_SIGNATURE_ENABLED, false, RemoteFlags.SIGNATURE)
 
-    private fun skipsVerification(): Boolean = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getBoolean(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false)
-    }.getOrDefault(false)
+    private fun explainsInstallErrors(): Boolean =
+        preference(Settings.EXPLAIN_INSTALL_ERRORS, true, RemoteFlags.EXPLAIN_ERRORS)
+
+    private fun allowsDowngrade(): Boolean =
+        preference(Settings.GLOBAL_DOWNGRADE_ENABLED, false, RemoteFlags.DOWNGRADE)
+
+    private fun skipsVerification(): Boolean =
+        preference(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false, RemoteFlags.SKIP_VERIFICATION)
 
     private fun registerGalaxyStore(loader: ClassLoader): Boolean {
         val candidate = runCatching {
