@@ -6,4 +6,5 @@ internal object Settings {
     const val SIGNATURE_PACKAGE = "signature_package"
     const val SIGNATURE_SHA256 = "signature_sha256"
     const val SIGNATURE_ENABLED = "signature_enabled"
+    const val EXPLAIN_INSTALL_ERRORS = "explain_install_errors"
 }

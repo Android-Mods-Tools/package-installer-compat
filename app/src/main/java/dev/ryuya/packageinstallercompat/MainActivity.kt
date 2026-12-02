@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
         val app = application as CompatApplication
         val scroll = findViewById<View>(R.id.settings_scroll)
         val lowTargetToggle = findViewById<MaterialSwitch>(R.id.low_target_toggle)
+        val explainErrorsToggle = findViewById<MaterialSwitch>(R.id.explain_errors_toggle)
         val statusCard = findViewById<MaterialCardView>(R.id.status_card)
         val status = findViewById<TextView>(R.id.connection_status)
         val signatureStatus = findViewById<TextView>(R.id.signature_status)
@@ -76,6 +77,12 @@ class MainActivity : AppCompatActivity() {
             lowTargetToggle.isChecked = state.allowLowTargetSdk
             lowTargetToggle.setOnCheckedChangeListener { _, enabled ->
                 app.setLowTargetSdkAllowed(enabled)
+            }
+            explainErrorsToggle.setOnCheckedChangeListener(null)
+            explainErrorsToggle.isEnabled = state.framework != null && !state.saving
+            explainErrorsToggle.isChecked = state.explainInstallErrors
+            explainErrorsToggle.setOnCheckedChangeListener { _, enabled ->
+                app.setInstallErrorsExplained(enabled)
             }
             renderConnectionStatus(state, statusCard, status)
             signatureChoose.isEnabled = state.framework != null && !state.saving
