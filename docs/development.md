@@ -39,6 +39,6 @@
 
 - Galaxy S26 Ultra `S948QOPS1BZK6` の `VerifyingSession.handleStartVerify()` は検証開始前に `mInstallFlags` を参照します。対象の署名変更・ダウングレードスイッチがオンのパッケージに限り、処理中だけ `INSTALL_DISABLE_VERIFICATION` を立て、終了時に元の値へ戻します。APEXは対象外です。
 - Play ストアの確認画面は `com.android.vending` の `PlayProtectDialogsActivity` でした。端末の `package_verifier_enable` を一時的に `0` にしても画面は出たため、設定は元に戻しました。
-- 試験用パッケージで、フラグ適用前にはPlayプロテクトの確認画面が出て、フラグ適用後には通常の更新完了画面まで進みました。APK署名検証、バージョン検査などは引き続き行われます。
+- 試験用パッケージで、製品用スイッチをオフにするとPlayプロテクトの確認画面が出て、オンにすると画面を経ずに通常の更新完了画面まで進みました。画面ではオン・オフの保存を確認し、ログでは `INSTALL_VERIFICATION_SKIPPED`、導入結果ではv2からv1への更新を確認しました。APK署名検証、バージョン検査などは引き続き行われます。
 
 参照: [Androidのtarget SDK制限と公式例外](https://developer.android.com/about/versions/15/behavior-changes-all#minimum-target-api-level) · [AOSP InstallPackageHelper](https://android.googlesource.com/platform/frameworks/base/+/main/services/core/java/com/android/server/pm/InstallPackageHelper.java)
