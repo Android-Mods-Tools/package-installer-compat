@@ -98,30 +98,24 @@ class HookEntry : XposedModule() {
         settings.getBoolean(Settings.ALLOW_LOW_TARGET_SDK, false)
     }.getOrDefault(false)
 
-    private fun selectedPackage(): String? = runCatching {
+    private fun allowsSignatureUpdate(): Boolean = runCatching {
         val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        if (!settings.getBoolean(Settings.SIGNATURE_ENABLED, false)) return null
-        settings.getString(Settings.SIGNATURE_PACKAGE, null)
-    }.getOrNull()
+        settings.getBoolean(Settings.GLOBAL_SIGNATURE_ENABLED, false)
+    }.getOrDefault(false)
 
     private fun explainsInstallErrors(): Boolean = runCatching {
         val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
         settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true)
     }.getOrDefault(true)
 
-    private fun selectedDowngradePackage(): String? = runCatching {
+    private fun allowsDowngrade(): Boolean = runCatching {
         val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        if (!settings.getBoolean(Settings.DOWNGRADE_ENABLED, false)) return null
-        settings.getString(Settings.DOWNGRADE_PACKAGE, null)
-    }.getOrNull()
+        settings.getBoolean(Settings.GLOBAL_DOWNGRADE_ENABLED, false)
+    }.getOrDefault(false)
 
-    private fun skipsVerificationFor(packageName: String): Boolean = runCatching {
+    private fun skipsVerification(): Boolean = runCatching {
         val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        if (!settings.getBoolean(Settings.SKIP_VERIFICATION, false)) return false
-        (settings.getBoolean(Settings.SIGNATURE_ENABLED, false) &&
-            settings.getString(Settings.SIGNATURE_PACKAGE, null) == packageName) ||
-            (settings.getBoolean(Settings.DOWNGRADE_ENABLED, false) &&
-                settings.getString(Settings.DOWNGRADE_PACKAGE, null) == packageName)
+        settings.getBoolean(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false)
     }.getOrDefault(false)
 
     private fun registerGalaxyStore(loader: ClassLoader): Boolean {
@@ -139,17 +133,15 @@ class HookEntry : XposedModule() {
             it.returnType == Void.TYPE &&
                 it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
         }
-        hook(candidate).setId("selected-galaxy-store-signature-precheck")
+        hook(candidate).setId("global-galaxy-store-signature-precheck")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
-                val selected = selectedPackage()
-                val requested = if (selected != null) runCatching {
-                    getGuid.invoke(chain.getArg(0)) as? String
-                }.getOrNull() else null
-                if (selected == null || requested != selected) return@intercept chain.proceed()
+                if (!allowsSignatureUpdate()) return@intercept chain.proceed()
+                val requested = runCatching { getGuid.invoke(chain.getArg(0)) as? String }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: return@intercept chain.proceed()
                 val delivered = runCatching { callback.invoke(chain.getArg(1), true) }.isSuccess
                 if (!delivered) return@intercept chain.proceed()
-                Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_ALLOWED package=$selected")
+                Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_ALLOWED package=$requested")
                 null
             }
         galaxyStoreLoader = loader
@@ -177,16 +169,16 @@ class HookEntry : XposedModule() {
                 return false
             }
         packageName.isAccessible = true
-        hook(candidate).setId("selected-play-store-certificate-match")
+        hook(candidate).setId("global-play-store-certificate-match")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 val result = chain.proceed()
                 if (result != false) return@intercept result
-                val selected = selectedPackage()
-                if (selected != null && runCatching {
-                        packageName.get(chain.thisObject) == selected
-                    }.getOrDefault(false)) {
-                    Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$selected")
+                val requested = if (allowsSignatureUpdate()) runCatching {
+                    packageName.get(chain.thisObject) as? String
+                }.getOrNull()?.takeIf { it.isNotBlank() } else null
+                if (requested != null) {
+                    Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$requested")
                     true
                 } else result
             }
@@ -424,7 +416,7 @@ class HookEntry : XposedModule() {
             .intercept { chain ->
                 val instance = chain.thisObject ?: return@intercept chain.proceed()
                 val incoming = runCatching { name.invoke(lite.get(instance)) as? String }.getOrNull()
-                if (incoming == null || !skipsVerificationFor(incoming)) return@intercept chain.proceed()
+                if (incoming == null || !skipsVerification()) return@intercept chain.proceed()
                 val previous = flags.getInt(instance)
                 if (previous and INSTALL_APEX != 0) return@intercept chain.proceed()
                 flags.setInt(instance, previous or INSTALL_DISABLE_VERIFICATION)
@@ -459,28 +451,28 @@ class HookEntry : XposedModule() {
             it.returnType == Boolean::class.javaPrimitiveType && it.parameterCount == 0
         })
 
-        hook(verify).setId("selected-version-downgrade")
+        hook(verify).setId("global-version-downgrade")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 val result = chain.proceed()
                 val pair = result as? AndroidPair<*, *> ?: return@intercept result
                 if (pair.first != VERSION_DOWNGRADE) return@intercept result
-                val selected = selectedDowngradePackage() ?: return@intercept result
+                if (!allowsDowngrade()) return@intercept result
                 val incoming = runCatching { packageName.get(chain.getArg(0)) as? String }.getOrNull()
-                if (incoming != selected) return@intercept result
+                    ?.takeIf { it.isNotBlank() } ?: return@intercept result
                 val flags = chain.getArg(2) as? Int ?: return@intercept result
                 if (flags and INSTALL_APEX != 0 ||
                     (pair.second as? String)?.contains("corrupt", ignoreCase = true) == true) {
                     return@intercept result
                 }
                 val eligible = runCatching {
-                    val existing = lookup.invoke(settings.get(chain.thisObject), selected)
+                    val existing = lookup.invoke(settings.get(chain.thisObject), incoming)
                         ?: return@runCatching false
                     isSystem.invoke(existing) == false && isApex.invoke(existing) == false &&
                         hasSharedUser.invoke(existing) == false
                 }.getOrDefault(false)
                 if (!eligible) return@intercept result
-                Log.i(TAG, "VERSION_DOWNGRADE_ALLOWED package=$selected")
+                Log.i(TAG, "VERSION_DOWNGRADE_ALLOWED package=$incoming")
                 AndroidPair.create(1, null)
             }
         Log.i(TAG, "VERSION_DOWNGRADE_HOOK_READY")
@@ -546,7 +538,7 @@ class HookEntry : XposedModule() {
             Int::class.javaPrimitiveType)
         check(capability.returnType == Boolean::class.javaPrimitiveType)
 
-        hook(capability).setId("selected-signature-capability")
+        hook(capability).setId("global-signature-capability")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 if (preparingSignaturePackage.get() == null || chain.getArg(1) != 1) {
@@ -556,15 +548,15 @@ class HookEntry : XposedModule() {
                 if (result == false) true else result
             }
 
-        hook(prepare).setId("selected-signature-package-prepare")
+        hook(prepare).setId("global-signature-package-prepare")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
-                val selected = selectedPackage()
+                if (!allowsSignatureUpdate()) return@intercept chain.proceed()
                 val packageLite = packageLiteField.get(chain.getArg(0))
                 val candidate = packageLite?.let { getPackageName.invoke(it) as? String }
-                if (selected == null || candidate != selected) return@intercept chain.proceed()
+                    ?.takeIf { it.isNotBlank() } ?: return@intercept chain.proceed()
                 val prior = preparingSignaturePackage.get()
-                preparingSignaturePackage.set(selected)
+                preparingSignaturePackage.set(candidate)
                 try {
                     chain.proceed()
                 } finally {
@@ -573,14 +565,14 @@ class HookEntry : XposedModule() {
                 }
             }
 
-        hook(verifier).setId("selected-signature-update")
+        hook(verifier).setId("global-signature-update")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
-                val selected = selectedPackage()
-                val eligible = selected != null && chain.getArg(1) == null &&
-                    chain.getArg(2) == null &&
-                    packageNameField.get(chain.getArg(0)) == selected
+                val eligible = allowsSignatureUpdate() && chain.getArg(0) != null &&
+                    chain.getArg(1) == null && chain.getArg(2) == null
                 if (!eligible) return@intercept chain.proceed()
+                val requested = packageNameField.get(chain.getArg(0)) as? String
+                if (requested.isNullOrBlank()) return@intercept chain.proceed()
                 try {
                     chain.proceed()
                 } catch (failure: Throwable) {
@@ -589,7 +581,7 @@ class HookEntry : XposedModule() {
                         cause.javaClass.getDeclaredField("error").apply { isAccessible = true }.getInt(cause)
                     }.getOrNull()
                     if (error != UPDATE_INCOMPATIBLE) throw failure
-                    Log.w(TAG, "Allowing selected signature update for $selected")
+                    Log.w(TAG, "Allowing signature update for $requested")
                     false
                 }
             }

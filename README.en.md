@@ -1,26 +1,29 @@
 # Package Installer Compatibility
 
-Installation requires Android 17 (API 37) or later.
+Requires Android 17 (API 37) or later, root, and a Vector build supporting libxposed API 102.
 
 [日本語](README.md)
 
-A Vector module that handles low target SDK APKs, updates to apps signed with a new key, and detailed installation errors. Root and a Vector build with libxposed API 102 are required.
+A Vector module with in-app switches for installation compatibility. **You do not need to select an APK in this app.** Install through your usual file manager, store, or ADB.
 
 1. Install the signed APK.
-2. Enable the module in Vector and scope it to **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Reload the framework once for system hooks.
-3. Open the module app and turn on **Allow low target SDK installs**. The switch defaults to off. After the initial load, switch changes apply to subsequent installations.
-4. Open the APK in Android's regular package installer.
+2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Load the system hooks once.
+3. Turn on the switches you need. Changes apply to subsequent installations.
 
-For an update signed with a new key, choose the APK under **Update with a new signature**. The app shows the package name and certificate, enables the selected package, and opens Android's installer. While the switch is on, an update to that package can use any new certificate fingerprint. Turn it off after use.
+## Switches
 
-To replace an app with an older version, choose its APK under **Install an older app version**. The switch bypasses ordinary version and revision downgrade rejection only for that package. When the selected APK also has a different signing certificate, the app enables the signature switch at the same time. System apps, shared UIDs, APEX, permission-model downgrades, and sandbox downgrades remain excluded. Older code may not understand data written by a newer version.
+| Switch | Effect | Default |
+| --- | --- | --- |
+| Allow low target SDK installs | Bypasses rejection solely due to an old target SDK | Off |
+| Allow signature changes for all apps | Permits updates signed with another certificate; also applies to on-device certificate checks in Galaxy Store and Google Play Store | Off |
+| Allow downgrades for all apps | Bypasses ordinary version and revision downgrade rejection | Off |
+| Skip Play Protect prompt for all apps | Skips install-time app verification | Off |
+| Explain install errors | Shows the specific failure reason and code in the system installer | On |
 
-**Skip Play Protect prompt for selected apps** defaults to off. When enabled, install-time app verification is skipped only for packages selected and enabled in the signature or downgrade sections. APK signature and package checks still run.
+Signature changes and downgrades can be enabled together. Previously selected APKs and packages are **not** migrated into the new all-app settings. The new switches start off, so enable the ones you want after upgrading.
 
-The same switch covers device-side certificate matching in Galaxy Store and Google Play Store for the selected package. Updates still depend on each store offering the release; server-side eligibility is outside this hook.
+System apps, shared UIDs, APEX packages, and other unsupported structures remain excluded where the corresponding hook cannot safely handle them. APK signature validation, permission-model and sandbox checks, and device policy remain in place. Older app code may not understand data written by a newer version. The module cannot make a store offer an update that its server does not provide.
 
-**Explain install errors** defaults to on. When scoped to Package Installer, it shows distinct reasons for signature conflicts, version downgrades, deprecated target SDKs, incompatible Android versions, missing storage or split APKs, and other failures. An app remaining in another user or work profile is presented as a possibility when the package already exists. Unknown failures retain the system code and detail. This feature changes only the displayed error.
+## Development
 
-Shared-UID apps, system apps, and APKs with a different package name are excluded. Android continues to verify the APK's own signature, version and device policy. Permissions or integrations tied to the old certificate may change after an update. Each hook requires a compatible framework structure.
-
-For build instructions and verification scope, see the [development notes](docs/development.md).
+Use JDK 27, Android SDK 37.2, and Build Tools 37.0.0. Verify with `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` and build the signed APK with `bash tools/build-release.sh`. See the [development notes](docs/development.md).
