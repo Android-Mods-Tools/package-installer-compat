@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">古いtarget SDKのAPKと、新しい署名鍵によるアプリ更新に対応します。</string>
+    <string name="description">インストールエラーの詳細表示と、選択したアプリの署名変更を伴う更新を補助します。</string>
     <string name="allow_old_sdk">低いtarget SDKのインストールを許可</string>
     <string name="low_target_detail">target SDKが古いことだけを理由に拒否されたAPKを許可します。</string>
-    <string name="connection_required">Vectorでこのモジュールを「Androidシステム」と「パッケージインストーラー」に適用してください。システム側のフックは初回だけフレームワークの再読み込みが必要です。</string>
+    <string name="connection_required">Vectorでこのモジュールを「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Play ストア」に適用してください。システム側のフックは初回だけフレームワークの再読み込みが必要です。</string>
     <string name="framework_connected">%1$sに接続済み</string>
     <string name="setting_error">設定を保存できませんでした。</string>
     <string name="signature_update_title">新しい署名で上書き更新</string>

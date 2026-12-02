@@ -63,7 +63,7 @@ internal enum class InstallErrorReason(val title: Int, val detail: Int) {
     UNKNOWN(R.string.error_unknown_title, R.string.error_unknown_detail);
 
     companion object {
-        fun fromLegacyCode(code: Int): InstallErrorReason = when (code) {
+        fun fromLegacyCode(code: Int, samsungCodePresent: Boolean = false): InstallErrorReason = when (code) {
             -7 -> SIGNATURE
             -118, -103, -104 -> APK_SIGNATURE
             -25 -> DOWNGRADE
@@ -115,14 +115,14 @@ internal enum class InstallErrorReason(val title: Int, val detail: Int) {
             -129 -> PRE_APPROVAL
             -130 -> LIBRARY_CERTIFICATE
             -131 -> MULTI_ARCH
-            -3000 -> SAMSUNG_DATE
-            -3001 -> SAMSUNG_BUILD
-            -3002 -> SAMSUNG_CERTIFICATION
-            -3003 -> SAMSUNG_ASKS_TOKEN
-            -3004 -> SAMSUNG_ASKS_AUTH
-            -3005 -> SAMSUNG_ADP
-            -3006 -> SAMSUNG_CROSS_DOWN
-            -3007 -> SAMSUNG_PARASOL
+            -3000 -> if (samsungCodePresent) SAMSUNG_DATE else UNKNOWN
+            -3001 -> if (samsungCodePresent) SAMSUNG_BUILD else UNKNOWN
+            -3002 -> if (samsungCodePresent) SAMSUNG_CERTIFICATION else UNKNOWN
+            -3003 -> if (samsungCodePresent) SAMSUNG_ASKS_TOKEN else UNKNOWN
+            -3004 -> if (samsungCodePresent) SAMSUNG_ASKS_AUTH else UNKNOWN
+            -3005 -> if (samsungCodePresent) SAMSUNG_ADP else UNKNOWN
+            -3006 -> if (samsungCodePresent) SAMSUNG_CROSS_DOWN else UNKNOWN
+            -3007 -> if (samsungCodePresent) SAMSUNG_PARASOL else UNKNOWN
             else -> UNKNOWN
         }
     }

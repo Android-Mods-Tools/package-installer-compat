@@ -1,9 +1,9 @@
 <resources>
     <string name="app_name">Package Installer Compatibility</string>
-    <string name="description">Compatibility for low target SDK APKs and apps updated with a new signing key.</string>
+    <string name="description">Explain install errors and allow selected app updates with a new signing key.</string>
     <string name="allow_old_sdk">Allow low target SDK installs</string>
     <string name="low_target_detail">Allows APKs rejected only because their target SDK is too old.</string>
-    <string name="connection_required">Enable this module for Android System and Package Installer in Vector. Reload the framework once to activate system hooks.</string>
+    <string name="connection_required">Enable this module for Android System, Package Installer, Galaxy Store, and Play Store in Vector. Reload the framework once to activate system hooks.</string>
     <string name="framework_connected">Connected to %1$s</string>
     <string name="setting_error">Could not save the setting.</string>
     <string name="signature_update_title">Update with a new signature</string>

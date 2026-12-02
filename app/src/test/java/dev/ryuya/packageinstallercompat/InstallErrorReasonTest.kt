@@ -14,8 +14,14 @@ class InstallErrorReasonTest {
     }
 
     @Test fun allDeviceInstallAndParseCodesHaveAnExplanation() {
-        for (code in (-29..-1) + (-131..-100) + (-3007..-3000)) {
+        for (code in (-29..-1) + (-131..-100)) {
             assertNotEquals("Code $code", InstallErrorReason.UNKNOWN,
+                InstallErrorReason.fromLegacyCode(code))
+        }
+        for (code in -3007..-3000) {
+            assertNotEquals("Samsung code $code", InstallErrorReason.UNKNOWN,
+                InstallErrorReason.fromLegacyCode(code, samsungCodePresent = true))
+            assertEquals("Other firmware code $code", InstallErrorReason.UNKNOWN,
                 InstallErrorReason.fromLegacyCode(code))
         }
     }

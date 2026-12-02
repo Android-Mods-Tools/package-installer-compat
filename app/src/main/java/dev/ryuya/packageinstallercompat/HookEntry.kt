@@ -19,10 +19,29 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.reflect.Modifier
+import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.enums.StringMatchType
 
 class HookEntry : XposedModule() {
     private var hostLoader: ClassLoader? = null
     private var installerLoader: ClassLoader? = null
+    private var galaxyStoreLoader: ClassLoader? = null
+    private var playStoreLoader: ClassLoader? = null
+    private val samsungInstallCodes by lazy {
+        mapOf(
+            -3000 to "INSTALL_FAILED_REJECTED_BY_DATE",
+            -3001 to "INSTALL_FAILED_REJECTED_BY_BUILDTYPE",
+            -3002 to "INSTALL_FAILED_MISSING_CERTIFICATION",
+            -3003 to "INSTALL_FAILED_MISSING_ASKSTOKEN",
+            -3004 to "INSTALL_FAILED_AUTH_ASKSTOKEN",
+            -3005 to "INSTALL_FAILED_ADP_VERSION_LOCKED",
+            -3006 to "INSTALL_FAILED_BLOCKED_CROSS_DOWN",
+            -3007 to "INSTALL_FAILED_REJECTED_BY_PARASOL",
+        ).filter { (code, name) ->
+            runCatching { PackageManager::class.java.getField(name).getInt(null) == code }
+                .getOrDefault(false)
+        }.keys
+    }
     private val preparingSignaturePackage = ThreadLocal<String>()
     @Volatile private var preferences: SharedPreferences? = null
 
@@ -34,11 +53,18 @@ class HookEntry : XposedModule() {
         if (param.isFirstPackage && param.packageName == INSTALLER_PACKAGE &&
             Application.getProcessName() == INSTALLER_PACKAGE) {
             registerInstallerUi(param.classLoader)
+        } else if (param.isFirstPackage && param.packageName == GALAXY_STORE_PACKAGE) {
+            runCatching { registerGalaxyStore(param.classLoader) }
+                .onFailure { Log.w(TAG, "Galaxy Store signature precheck unsupported", it) }
+        } else if (param.packageName == PLAY_STORE_PACKAGE &&
+            playStoreLoader !== param.classLoader) {
+            runCatching { registerPlayStore(param.classLoader) }
+                .onFailure { Log.w(TAG, "Play Store certificate match unsupported", it) }
         }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        val loader = hostLoader ?: installerLoader ?: return false
+        val loader = hostLoader ?: installerLoader ?: galaxyStoreLoader ?: playStoreLoader ?: return false
         param.setSavedInstanceState(loader)
         return true
     }
@@ -47,6 +73,18 @@ class HookEntry : XposedModule() {
         val loader = param.savedInstanceState as? ClassLoader ?: return
         val ready = if (param.isSystemServer) register(loader)
             else if (param.processName == INSTALLER_PACKAGE) registerInstallerUi(loader)
+            else if (param.processName.startsWith(GALAXY_STORE_PACKAGE)) runCatching {
+                registerGalaxyStore(loader)
+            }.getOrElse {
+                Log.w(TAG, "Galaxy Store signature precheck unsupported after hot reload", it)
+                false
+            }
+            else if (param.processName.startsWith(PLAY_STORE_PACKAGE)) runCatching {
+                registerPlayStore(loader)
+            }.getOrElse {
+                Log.w(TAG, "Play Store certificate match unsupported after hot reload", it)
+                false
+            }
             else false
         if (ready) {
             param.oldHookHandles.forEach { it.unhook() }
@@ -70,6 +108,158 @@ class HookEntry : XposedModule() {
         settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true)
     }.getOrDefault(true)
 
+    private fun registerGalaxyStore(loader: ClassLoader): Boolean {
+        val candidate = runCatching {
+            loader.loadClass("com.samsung.android.game.cloudgame.sdk.k30.c")
+                .declaredMethods.singleOrNull { it.name == "G" && it.parameterTypes.size == 2 }
+        }.getOrNull()?.takeIf { validateStorePrecheck(it) }
+            ?: discoverStorePrecheck(loader)
+            ?: run {
+                Log.w(TAG, "Galaxy Store signature precheck symbol not found")
+                return false
+            }
+        val getGuid = candidate.parameterTypes[0].getMethod("getGUID")
+        val callback = candidate.parameterTypes[1].methods.single {
+            it.returnType == Void.TYPE &&
+                it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+        }
+        hook(candidate).setId("selected-galaxy-store-signature-precheck")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val selected = selectedPackage()
+                val requested = if (selected != null) runCatching {
+                    getGuid.invoke(chain.getArg(0)) as? String
+                }.getOrNull() else null
+                if (selected == null || requested != selected) return@intercept chain.proceed()
+                val delivered = runCatching { callback.invoke(chain.getArg(1), true) }.isSuccess
+                if (!delivered) return@intercept chain.proceed()
+                Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_ALLOWED package=$selected")
+                null
+            }
+        galaxyStoreLoader = loader
+        Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_READY ${candidate.declaringClass.name}.${candidate.name}")
+        return true
+    }
+
+    private fun registerPlayStore(loader: ClassLoader): Boolean {
+        val exactType = runCatching { loader.loadClass("akhb") }.getOrNull()
+        val exactMethod = exactType?.declaredMethods?.singleOrNull {
+                it.name == "a" && it.parameterTypes.contentEquals(arrayOf(Array<String>::class.java)) &&
+                    it.returnType == Boolean::class.javaPrimitiveType
+            }
+        if (exactType != null && exactMethod == null) Log.w(TAG, "Play known certificate method unavailable")
+        val known = exactMethod?.let { method ->
+                runCatching { method to method.declaringClass.superclass.getDeclaredField("r") }
+                    .onFailure { Log.w(TAG, "Play known package field unavailable", it) }
+                    .getOrNull()?.takeIf { validatePlayCertificateMatch(it.first, it.second) }
+            }
+        if (exactMethod != null && known == null) Log.w(TAG, "Play known certificate contract changed")
+        val (candidate, packageName) = known
+            ?: discoverPlayCertificateMatch(loader)
+            ?: run {
+                Log.w(TAG, "Play Store certificate match symbol not found")
+                return false
+            }
+        packageName.isAccessible = true
+        hook(candidate).setId("selected-play-store-certificate-match")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                val result = chain.proceed()
+                if (result != false) return@intercept result
+                val selected = selectedPackage()
+                if (selected != null && runCatching {
+                        packageName.get(chain.thisObject) == selected
+                    }.getOrDefault(false)) {
+                    Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$selected")
+                    true
+                } else result
+            }
+        playStoreLoader = loader
+        Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
+        return true
+    }
+
+    private fun validatePlayCertificateMatch(
+        method: java.lang.reflect.Method, packageName: java.lang.reflect.Field,
+    ): Boolean {
+        val owner = method.declaringClass
+        return method.returnType == Boolean::class.javaPrimitiveType &&
+            method.parameterTypes.contentEquals(arrayOf(Array<String>::class.java)) &&
+            !Modifier.isStatic(method.modifiers) && packageName.type == String::class.java &&
+            packageName.declaringClass.isAssignableFrom(owner) &&
+            owner.declaredFields.count { it.type == Array<String>::class.java } == 1
+    }
+
+    private fun discoverPlayCertificateMatch(
+        loader: ClassLoader,
+    ): Pair<java.lang.reflect.Method, java.lang.reflect.Field>? {
+        val apk = currentApk(loader) ?: return null
+        val names = withDexBridge(apk) { bridge ->
+            bridge.setThreadNum(2)
+            val symbol = bridge.findClass {
+                matcher { usingStrings(listOf("com.chrome.canary:"), StringMatchType.Contains) }
+            }.flatMap { it.methods }.singleOrNull {
+                it.returnTypeName == "boolean" &&
+                it.paramTypeNames == listOf("java.lang.String[]") &&
+                    it.declaredClass?.fields?.count { field -> field.typeName == "java.lang.String[]" } == 1
+            } ?: return@withDexBridge null
+            val packageField = symbol.usingFields.map { it.field }.distinctBy { it.descriptor }
+                .singleOrNull {
+                    it.typeName == "java.lang.String" &&
+                        it.declaredClassName != symbol.declaredClassName
+                } ?: return@withDexBridge null
+            listOf(symbol.declaredClassName, symbol.name,
+                packageField.declaredClassName, packageField.name)
+        } ?: return null
+        val method = loader.loadClass(names[0])
+            .getDeclaredMethod(names[1], Array<String>::class.java)
+        val field = loader.loadClass(names[2]).getDeclaredField(names[3])
+        return (method to field).takeIf { validatePlayCertificateMatch(it.first, it.second) }
+    }
+
+    private fun validateStorePrecheck(method: java.lang.reflect.Method): Boolean {
+        if (method.returnType != Void.TYPE || method.parameterTypes.size != 2 ||
+            Modifier.isStatic(method.modifiers)) return false
+        val detail = method.parameterTypes[0]
+        val callback = method.parameterTypes[1]
+        return runCatching { detail.getMethod("getGUID").returnType == String::class.java }
+            .getOrDefault(false) &&
+            runCatching { detail.getMethod("getContentType").returnType == String::class.java }
+                .getOrDefault(false) &&
+            callback.methods.count {
+                it.returnType == Void.TYPE &&
+                    it.parameterTypes.contentEquals(arrayOf(Boolean::class.javaPrimitiveType))
+            } == 1
+    }
+
+    private fun discoverStorePrecheck(loader: ClassLoader): java.lang.reflect.Method? {
+        val apk = currentApk(loader) ?: return null
+        val symbol = withDexBridge(apk) { bridge ->
+            bridge.setThreadNum(2)
+            bridge.findClass {
+                matcher { usingStrings(listOf("No signature from server")) }
+            }.flatMap { it.methods }.singleOrNull {
+                "No signature from server" in it.usingStrings &&
+                    it.returnTypeName == "void" && it.paramTypeNames.size == 2
+            }
+        } ?: return null
+        return loader.loadClass(symbol.declaredClassName).getDeclaredMethod(symbol.name,
+            loader.loadClass(symbol.paramTypeNames[0]), loader.loadClass(symbol.paramTypeNames[1]))
+            .takeIf { validateStorePrecheck(it) }
+    }
+
+    private fun currentApk(loader: ClassLoader): String? = runCatching {
+            val current = Class.forName("android.app.ActivityThread")
+                .getDeclaredMethod("currentApplication").invoke(null) as? Application
+            current?.applicationInfo?.sourceDir
+        }.getOrNull() ?: Regex("zip file \"([^\"]+/base\\.apk)\"")
+            .find(loader.toString())?.groupValues?.get(1)
+
+    private fun <T> withDexBridge(apk: String, block: (DexKitBridge) -> T): T {
+        System.loadLibrary("dexkit")
+        return DexKitBridge.create(apk).use(block)
+    }
+
     private fun registerInstallerUi(loader: ClassLoader): Boolean {
         val modern = runCatching { registerModernErrorUi(loader) }.getOrElse {
             Log.w(TAG, "Modern installer error layout unsupported", it)
@@ -92,6 +282,8 @@ class HookEntry : XposedModule() {
         check(update.returnType == Void.TYPE)
         val current = fragment.getDeclaredMethod("getCurrentInstallStage")
         check(stage.isAssignableFrom(current.returnType))
+        val isAdded = fragment.getMethod("isAdded")
+        check(isAdded.returnType == Boolean::class.javaPrimitiveType)
         val legacyCode = failed.getDeclaredField("legacyCode").apply { isAccessible = true }
         val statusMessage = failed.getDeclaredField("message").apply { isAccessible = true }
         check(legacyCode.type == Int::class.javaPrimitiveType && statusMessage.type == String::class.java)
@@ -106,6 +298,7 @@ class HookEntry : XposedModule() {
                 val result = chain.proceed()
                 if (explainsInstallErrors()) runCatching {
                     val instance = chain.thisObject ?: return@runCatching
+                    if (isAdded.invoke(instance) != true) return@runCatching
                     val failure = current.invoke(instance)?.takeIf { failed.isInstance(it) }
                         ?: return@runCatching
                     val view = messageView.get(instance) as? TextView ?: return@runCatching
@@ -162,7 +355,7 @@ class HookEntry : XposedModule() {
     private fun explain(context: Context, code: Int, raw: String?): Pair<String, String>? {
         if (code >= 0) return null
         val module = context.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
-        val reason = InstallErrorReason.fromLegacyCode(code)
+        val reason = InstallErrorReason.fromLegacyCode(code, code in samsungInstallCodes)
         val title = module.getString(reason.title)
         val detail = module.getString(reason.detail)
         val system = raw?.replace(Regex("\\s+"), " ")?.trim()?.take(180)
@@ -307,5 +500,7 @@ class HookEntry : XposedModule() {
         const val TAG = "PackageInstallerCompat"
         const val UPDATE_INCOMPATIBLE = -7
         const val INSTALLER_PACKAGE = "com.google.android.packageinstaller"
+        const val GALAXY_STORE_PACKAGE = "com.sec.android.app.samsungapps"
+        const val PLAY_STORE_PACKAGE = "com.android.vending"
     }
 }
