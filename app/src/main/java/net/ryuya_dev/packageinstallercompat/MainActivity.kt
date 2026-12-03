@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 import android.content.res.Configuration
 import android.os.Bundle

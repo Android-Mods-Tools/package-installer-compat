@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 import android.app.Application
 import android.content.SharedPreferences

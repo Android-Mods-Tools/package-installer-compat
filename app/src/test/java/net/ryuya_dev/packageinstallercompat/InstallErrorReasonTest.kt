@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals

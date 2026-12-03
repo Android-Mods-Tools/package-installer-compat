@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 internal object Settings {
     const val GROUP = "install_compatibility"

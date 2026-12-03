@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 /** PackageManager's legacy install codes, preserved alongside the broad public status. */
 internal enum class InstallErrorReason(val title: Int, val detail: Int) {

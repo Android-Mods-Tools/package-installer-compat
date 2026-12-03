@@ -1,4 +1,4 @@
-package dev.ryuya.packageinstallercompat
+package net.ryuya_dev.packageinstallercompat
 
 import android.os.ParcelFileDescriptor
 import io.github.libxposed.service.XposedService

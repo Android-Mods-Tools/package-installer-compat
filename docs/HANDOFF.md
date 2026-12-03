@@ -18,7 +18,7 @@ Galaxy S26 Ultra（Android 17、S948QOPS1BZK6）で、通常時には署名不�
 - 資料作成前の `main` と `origin/main` の差分: なし
 - 公開版: [v0.2.17](https://github.com/Android-Mods-Tools/package-installer-compat/releases/tag/v0.2.17)
 - 公開版の `versionCode`: 7
-- アプリID: `dev.ryuya.packageinstallercompat`
+- アプリID: `net.ryuya_dev.packageinstallercompat`
 - 必要環境: Android 17 / API 37、root、libxposed API 102対応Vector
 
 資料作成前の公開ソース作業ツリーはクリーンで、v0.2.5相当の状態である。新機能の公開、実機導入、GitHubへのpushは行っていない。
@@ -38,10 +38,10 @@ Samsung Android 17のパッケージ準備処理へ、一時的に `INSTALL_BYPA
 
 主要ファイル:
 
-- `app/src/main/java/dev/ryuya/packageinstallercompat/HookEntry.kt`
-- `app/src/main/java/dev/ryuya/packageinstallercompat/TemporaryInstallFlag.kt`
-- `app/src/main/java/dev/ryuya/packageinstallercompat/CompatApplication.kt`
-- `app/src/main/java/dev/ryuya/packageinstallercompat/MainActivity.kt`
+- `app/src/main/java/net/ryuya_dev/packageinstallercompat/HookEntry.kt`
+- `app/src/main/java/net/ryuya_dev/packageinstallercompat/TemporaryInstallFlag.kt`
+- `app/src/main/java/net/ryuya_dev/packageinstallercompat/CompatApplication.kt`
+- `app/src/main/java/net/ryuya_dev/packageinstallercompat/MainActivity.kt`
 - `docs/development.md`
 
 ## 3. 実装済みの互換性と検証
