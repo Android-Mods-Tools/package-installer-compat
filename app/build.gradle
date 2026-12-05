@@ -31,3 +31,14 @@ dependencies {
     compileOnly 'io.github.libxposed:api:102.0.0'
     testImplementation 'junit:junit:4.13.2'
 }
+
+def licenseAssetDirectory = layout.buildDirectory.dir('generated/licenseAssets')
+def licenseAssets = tasks.register('prepareLicenseAssets', Sync) {
+    from(rootProject.file('LICENSE')) { rename { 'APP_LICENSE.txt' } }
+    from(rootProject.file('NOTICE.md')) { rename { 'THIRD_PARTY_NOTICES.txt' } }
+    from(rootProject.file('LICENSES/Apache-2.0.txt'))
+    into(licenseAssetDirectory)
+}
+
+android.sourceSets.main.assets.directories.add(licenseAssetDirectory.get().asFile.absolutePath)
+tasks.named('preBuild').configure { dependsOn(licenseAssets) }

@@ -1,0 +1,7 @@
+<resources>
+    <string name="license_reader_back">Back</string>
+    <string name="license_reader_error">Could not load this license.</string>
+    <string name="licenses">Open source licenses</string>
+    <string name="license_reader_application">App license</string>
+    <string name="license_reader_notices">Third-party notices</string>
+</resources>

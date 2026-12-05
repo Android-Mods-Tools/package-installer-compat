@@ -17,6 +17,9 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        findViewById<View>(R.id.licenses).setOnClickListener {
+            startActivity(android.content.Intent(this, LicensesActivity::class.java))
+        }
         val lightBackground = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK !=
             Configuration.UI_MODE_NIGHT_YES
         WindowCompat.getInsetsController(window, window.decorView).apply {

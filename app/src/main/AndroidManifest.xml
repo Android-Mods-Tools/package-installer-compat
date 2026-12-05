@@ -7,6 +7,8 @@
         android:description="@string/description"
         android:localeConfig="@xml/locales_config"
         android:theme="@style/AppTheme">
+
+        <activity android:name=".LicensesActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
