@@ -3,7 +3,12 @@
     <string name="description">インストールエラーを詳しく表示し、全アプリの署名変更やダウングレードを補助します。</string>
     <string name="allow_old_sdk">低いtarget SDKのインストールを許可</string>
     <string name="low_target_detail">target SDKが古いことだけを理由に拒否されたAPKを許可します。</string>
-    <string name="connection_required">Vectorでこのモジュールを「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Play ストア」に適用してください。システム側のフックは初回だけフレームワークの再読み込みが必要です。</string>
+    <string name="connection_required">未接続のため設定を変更できません。Vectorでこのモジュールを「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Play ストア」に適用し、初回だけフレームワークを再読み込みしてください。</string>
+    <string name="confirm_global_title">全アプリに適用しますか？</string>
+    <string name="confirm_signature">全アプリで、異なる証明書による更新を許可します。端末全体のインストール条件を変更します。</string>
+    <string name="confirm_downgrade">全アプリで、古い版への上書きを許可します。新しい版が保存したデータを読めない場合があります。</string>
+    <string name="confirm_skip_verification">全アプリで、インストール時のPlayプロテクト確認を省略します。信頼できる入手元のアプリだけを導入してください。</string>
+    <string name="enable_global">有効にする</string>
     <string name="framework_connected">%1$sに接続済み</string>
     <string name="setting_error">設定を保存できませんでした。</string>
     <string name="signature_update_title">署名変更</string>

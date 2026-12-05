@@ -11,6 +11,7 @@ import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.R as MaterialR
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 
 class MainActivity : AppCompatActivity() {
@@ -47,24 +48,42 @@ class MainActivity : AppCompatActivity() {
         app.connection.observe(this) { state ->
             bind(lowTarget, state, state.allowLowTargetSdk) { app.setLowTargetSdkAllowed(it) }
             bind(explainErrors, state, state.explainInstallErrors) { app.setInstallErrorsExplained(it) }
-            bind(signature, state, state.globalSignatureEnabled) {
+            bind(signature, state, state.globalSignatureEnabled, R.string.confirm_signature) {
                 app.setGlobalBypass(Settings.GLOBAL_SIGNATURE_ENABLED, it)
             }
-            bind(downgrade, state, state.globalDowngradeEnabled) {
+            bind(downgrade, state, state.globalDowngradeEnabled, R.string.confirm_downgrade) {
                 app.setGlobalBypass(Settings.GLOBAL_DOWNGRADE_ENABLED, it)
             }
-            bind(skipVerification, state, state.globalVerificationSkipEnabled) {
+            bind(skipVerification, state, state.globalVerificationSkipEnabled, R.string.confirm_skip_verification) {
                 app.setGlobalBypass(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, it)
             }
             renderConnectionStatus(state, statusCard, status)
         }
     }
 
-    private fun bind(view: MaterialSwitch, state: Connection, enabled: Boolean, save: (Boolean) -> Unit) {
+    private fun bind(
+        view: MaterialSwitch,
+        state: Connection,
+        enabled: Boolean,
+        confirmation: Int? = null,
+        save: (Boolean) -> Unit,
+    ) {
         view.setOnCheckedChangeListener(null)
         view.isEnabled = state.framework != null && !state.saving
         view.isChecked = enabled
-        view.setOnCheckedChangeListener { _, checked -> save(checked) }
+        view.setOnCheckedChangeListener { _, checked ->
+            if (checked && confirmation != null) {
+                bind(view, state, false, confirmation, save)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle(R.string.confirm_global_title)
+                    .setMessage(confirmation)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.enable_global) { _, _ -> save(true) }
+                    .show()
+            } else {
+                save(checked)
+            }
+        }
     }
 
     private fun renderConnectionStatus(state: Connection, card: MaterialCardView, text: TextView) {
@@ -76,7 +95,7 @@ class MainActivity : AppCompatActivity() {
         val (containerColor, textColor) = when {
             state.saveFailed -> MaterialR.attr.colorErrorContainer to MaterialR.attr.colorOnErrorContainer
             state.framework != null -> MaterialR.attr.colorSecondaryContainer to MaterialR.attr.colorOnSecondaryContainer
-            else -> MaterialR.attr.colorSurfaceContainer to MaterialR.attr.colorOnSurfaceVariant
+            else -> MaterialR.attr.colorTertiaryContainer to MaterialR.attr.colorOnTertiaryContainer
         }
         card.setCardBackgroundColor(MaterialColors.getColor(card, containerColor))
         text.setTextColor(MaterialColors.getColor(text, textColor))

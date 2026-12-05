@@ -3,7 +3,12 @@
     <string name="description">Explain install errors and allow signature changes or downgrades for all apps.</string>
     <string name="allow_old_sdk">Allow low target SDK installs</string>
     <string name="low_target_detail">Allows APKs rejected only because their target SDK is too old.</string>
-    <string name="connection_required">Enable this module for Android System, Package Installer, Galaxy Store, and Play Store in Vector. Reload the framework once to activate system hooks.</string>
+    <string name="connection_required">Not connected. Settings cannot be changed. Enable this module for Android System, Package Installer, Galaxy Store, and Play Store in Vector, then reload the framework once.</string>
+    <string name="confirm_global_title">Enable for all apps?</string>
+    <string name="confirm_signature">This allows updates signed with a different certificate for every app. Confirm before changing the device-wide install policy.</string>
+    <string name="confirm_downgrade">This allows older versions to replace installed apps. Older code may not read newer app data.</string>
+    <string name="confirm_skip_verification">This skips Play Protect checks during installation for every app. Install apps only from sources you trust.</string>
+    <string name="enable_global">Enable</string>
     <string name="framework_connected">Connected to %1$s</string>
     <string name="setting_error">Could not save the setting.</string>
     <string name="signature_update_title">Signature changes</string>
