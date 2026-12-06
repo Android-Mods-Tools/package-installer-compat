@@ -54,6 +54,7 @@ class CompatApplication : Application() {
                             )
                         }.getOrNull() ?: return@execute
                         runCatching { RemoteFlags.write(bound, RemoteFlags.from(loaded.second)) }
+                        runCatching { DexFeatureCache.syncSystemServerFeatures(bound) }
                         main.post {
                             if (service === bound) {
                                 preferences = loaded.first

@@ -7,6 +7,7 @@ import android.app.Dialog
 import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
@@ -21,14 +22,14 @@ import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import java.lang.reflect.Modifier
-import org.luckypray.dexkit.DexKitBridge
-import org.luckypray.dexkit.query.enums.StringMatchType
 
 class HookEntry : XposedModule() {
     private var hostLoader: ClassLoader? = null
     private var installerLoader: ClassLoader? = null
     private var galaxyStoreLoader: ClassLoader? = null
     private var playStoreLoader: ClassLoader? = null
+    private var hostApkPath: String? = null
+    private var hostDataDir: String? = null
     private val samsungInstallCodes by lazy {
         mapOf(
             -3000 to "INSTALL_FAILED_REJECTED_BY_DATE",
@@ -47,6 +48,7 @@ class HookEntry : XposedModule() {
     private val preparingSignaturePackage = ThreadLocal<String>()
     private val preparingLowTargetRequest = ThreadLocal<Any>()
     @Volatile private var preferences: SharedPreferences? = null
+    @Volatile private var systemDexPrefs: SharedPreferences? = null
     @Volatile private var remoteFlags = RemoteFlags.MISSING
     @Volatile private var remoteFlagsReadAt = 0L
 
@@ -55,37 +57,54 @@ class HookEntry : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        val apkPath = param.applicationInfo.sourceDir
+        val dataDir = param.applicationInfo.dataDir
         if (param.isFirstPackage && param.packageName in INSTALLER_PACKAGES &&
             Application.getProcessName() == param.packageName) {
-            registerInstallerUi(param.classLoader)
+            hostApkPath = apkPath
+            hostDataDir = dataDir
+            registerInstallerUi(param.classLoader, apkPath, dataDir)
         } else if (param.isFirstPackage && param.packageName == GALAXY_STORE_PACKAGE) {
-            runCatching { registerGalaxyStore(param.classLoader) }
+            hostApkPath = apkPath
+            hostDataDir = dataDir
+            runCatching { registerGalaxyStore(param.classLoader, apkPath, dataDir) }
                 .onFailure { Log.w(TAG, "Galaxy Store signature precheck unsupported", it) }
         } else if (param.packageName == PLAY_STORE_PACKAGE &&
             playStoreLoader !== param.classLoader) {
-            runCatching { registerPlayStore(param.classLoader) }
+            hostApkPath = apkPath
+            hostDataDir = dataDir
+            runCatching { registerPlayStore(param.classLoader, apkPath, dataDir) }
                 .onFailure { Log.w(TAG, "Play Store certificate match unsupported", it) }
         }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
         val loader = hostLoader ?: installerLoader ?: galaxyStoreLoader ?: playStoreLoader ?: return false
-        param.setSavedInstanceState(loader)
+        param.setSavedInstanceState(arrayListOf<Any?>(loader, hostApkPath, hostDataDir))
         return true
     }
 
     override fun onHotReloaded(param: HotReloadedParam) {
-        val loader = param.savedInstanceState as? ClassLoader ?: return
+        val saved = param.savedInstanceState
+        val loader = when (saved) {
+            is ClassLoader -> saved
+            is List<*> -> saved.getOrNull(0) as? ClassLoader
+            else -> null
+        } ?: return
+        val savedApk = (saved as? List<*>)?.getOrNull(1) as? String ?: currentApk(loader)
+        val savedDataDir = (saved as? List<*>)?.getOrNull(2) as? String ?: currentDataDir()
+        hostApkPath = savedApk
+        hostDataDir = savedDataDir
         val ready = if (param.isSystemServer) register(loader)
-            else if (param.processName in INSTALLER_PACKAGES) registerInstallerUi(loader)
+            else if (param.processName in INSTALLER_PACKAGES) registerInstallerUi(loader, savedApk, savedDataDir)
             else if (param.processName.startsWith(GALAXY_STORE_PACKAGE)) runCatching {
-                registerGalaxyStore(loader)
+                registerGalaxyStore(loader, savedApk, savedDataDir)
             }.getOrElse {
                 Log.w(TAG, "Galaxy Store signature precheck unsupported after hot reload", it)
                 false
             }
             else if (param.processName.startsWith(PLAY_STORE_PACKAGE)) runCatching {
-                registerPlayStore(loader)
+                registerPlayStore(loader, savedApk, savedDataDir)
             }.getOrElse {
                 Log.w(TAG, "Play Store certificate match unsupported after hot reload", it)
                 false
@@ -133,14 +152,14 @@ class HookEntry : XposedModule() {
     private fun skipsVerification(): Boolean =
         preference(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false, RemoteFlags.SKIP_VERIFICATION)
 
-    private fun registerGalaxyStore(loader: ClassLoader): Boolean {
-        val candidate = runCatching {
-            loader.loadClass("com.samsung.android.game.cloudgame.sdk.k30.c")
-                .declaredMethods.singleOrNull { it.name == "G" && it.parameterTypes.size == 2 }
-        }.getOrNull()?.takeIf { validateStorePrecheck(it) }
-            ?: discoverStorePrecheck(loader)
+    private fun registerGalaxyStore(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val guardFile = CrashGuard.appFile(dataDir)
+        val guardSig = CrashGuard.hostSignatureForApk(apkPath)
+        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val candidate = discoverStorePrecheck(loader, apkPath, dataDir)
             ?: run {
                 Log.w(TAG, "Galaxy Store signature precheck symbol not found")
+                CrashGuard.markHealthy(guardFile, guardSig)
                 return false
             }
         val getGuid = candidate.parameterTypes[0].getMethod("getGUID")
@@ -160,27 +179,19 @@ class HookEntry : XposedModule() {
                 null
             }
         galaxyStoreLoader = loader
+        CrashGuard.markHealthy(guardFile, guardSig)
         Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
 
-    private fun registerPlayStore(loader: ClassLoader): Boolean {
-        val exactType = runCatching { loader.loadClass("akhb") }.getOrNull()
-        val exactMethod = exactType?.declaredMethods?.singleOrNull {
-                it.name == "a" && it.parameterTypes.contentEquals(arrayOf(Array<String>::class.java)) &&
-                    it.returnType == Boolean::class.javaPrimitiveType
-            }
-        if (exactType != null && exactMethod == null) Log.w(TAG, "Play known certificate method unavailable")
-        val known = exactMethod?.let { method ->
-                runCatching { method to method.declaringClass.superclass.getDeclaredField("r") }
-                    .onFailure { Log.w(TAG, "Play known package field unavailable", it) }
-                    .getOrNull()?.takeIf { validatePlayCertificateMatch(it.first, it.second) }
-            }
-        if (exactMethod != null && known == null) Log.w(TAG, "Play known certificate contract changed")
-        val (candidate, packageName) = known
-            ?: discoverPlayCertificateMatch(loader)
+    private fun registerPlayStore(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val guardFile = CrashGuard.appFile(dataDir)
+        val guardSig = CrashGuard.hostSignatureForApk(apkPath)
+        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val (candidate, packageName) = discoverPlayCertificateMatch(loader, apkPath, dataDir)
             ?: run {
                 Log.w(TAG, "Play Store certificate match symbol not found")
+                CrashGuard.markHealthy(guardFile, guardSig)
                 return false
             }
         packageName.isAccessible = true
@@ -198,6 +209,7 @@ class HookEntry : XposedModule() {
                 } else result
             }
         playStoreLoader = loader
+        CrashGuard.markHealthy(guardFile, guardSig)
         Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
@@ -215,29 +227,25 @@ class HookEntry : XposedModule() {
 
     private fun discoverPlayCertificateMatch(
         loader: ClassLoader,
+        apkPath: String?,
+        dataDir: String?,
     ): Pair<java.lang.reflect.Method, java.lang.reflect.Field>? {
-        val apk = currentApk(loader) ?: return null
-        val names = withDexBridge(apk) { bridge ->
-            bridge.setThreadNum(2)
-            val symbol = bridge.findClass {
-                matcher { usingStrings(listOf("com.chrome.canary:"), StringMatchType.Contains) }
-            }.flatMap { it.methods }.singleOrNull {
-                it.returnTypeName == "boolean" &&
-                it.paramTypeNames == listOf("java.lang.String[]") &&
-                    it.declaredClass?.fields?.count { field -> field.typeName == "java.lang.String[]" } == 1
-            } ?: return@withDexBridge null
-            val packageField = symbol.usingFields.map { it.field }.distinctBy { it.descriptor }
-                .singleOrNull {
-                    it.typeName == "java.lang.String" &&
-                        it.declaredClassName != symbol.declaredClassName
-                } ?: return@withDexBridge null
-            listOf(symbol.declaredClassName, symbol.name,
-                packageField.declaredClassName, packageField.name)
-        } ?: return null
-        val method = loader.loadClass(names[0])
-            .getDeclaredMethod(names[1], Array<String>::class.java)
-        val field = loader.loadClass(names[2]).getDeclaredField(names[3])
-        return (method to field).takeIf { validatePlayCertificateMatch(it.first, it.second) }
+        val apk = apkPath ?: currentApk(loader) ?: return null
+        val bindings = DexFeatureCache.resolveAppFeature(
+            feature = DexFeatureCache.FEATURE_PLAY_STORE,
+            apkPath = apk,
+            dataDir = dataDir,
+            scanner = DexFeatureCache::scanPlayStoreCertMatch,
+        ) ?: return null
+        val cls = bindings["class"] ?: return null
+        val methodName = bindings["method"] ?: return null
+        val fieldClass = bindings["fieldClass"] ?: return null
+        val fieldName = bindings["fieldName"] ?: return null
+        return runCatching {
+            val method = loader.loadClass(cls).getDeclaredMethod(methodName, Array<String>::class.java)
+            val field = loader.loadClass(fieldClass).getDeclaredField(fieldName)
+            (method to field).takeIf { validatePlayCertificateMatch(it.first, it.second) }
+        }.getOrNull()
     }
 
     private fun validateStorePrecheck(method: java.lang.reflect.Method): Boolean {
@@ -255,20 +263,27 @@ class HookEntry : XposedModule() {
             } == 1
     }
 
-    private fun discoverStorePrecheck(loader: ClassLoader): java.lang.reflect.Method? {
-        val apk = currentApk(loader) ?: return null
-        val symbol = withDexBridge(apk) { bridge ->
-            bridge.setThreadNum(2)
-            bridge.findClass {
-                matcher { usingStrings(listOf("No signature from server")) }
-            }.flatMap { it.methods }.singleOrNull {
-                "No signature from server" in it.usingStrings &&
-                    it.returnTypeName == "void" && it.paramTypeNames.size == 2
-            }
-        } ?: return null
-        return loader.loadClass(symbol.declaredClassName).getDeclaredMethod(symbol.name,
-            loader.loadClass(symbol.paramTypeNames[0]), loader.loadClass(symbol.paramTypeNames[1]))
-            .takeIf { validateStorePrecheck(it) }
+    private fun discoverStorePrecheck(
+        loader: ClassLoader,
+        apkPath: String?,
+        dataDir: String?,
+    ): java.lang.reflect.Method? {
+        val apk = apkPath ?: currentApk(loader) ?: return null
+        val bindings = DexFeatureCache.resolveAppFeature(
+            feature = DexFeatureCache.FEATURE_GALAXY_STORE,
+            apkPath = apk,
+            dataDir = dataDir,
+            scanner = DexFeatureCache::scanGalaxyStorePrecheck,
+        ) ?: return null
+        val cls = bindings["class"] ?: return null
+        val methodName = bindings["method"] ?: return null
+        val param0 = bindings["param0"] ?: return null
+        val param1 = bindings["param1"] ?: return null
+        return runCatching {
+            loader.loadClass(cls)
+                .getDeclaredMethod(methodName, loader.loadClass(param0), loader.loadClass(param1))
+                .takeIf { validateStorePrecheck(it) }
+        }.getOrNull()
     }
 
     private fun currentApk(loader: ClassLoader): String? = runCatching {
@@ -278,30 +293,46 @@ class HookEntry : XposedModule() {
         }.getOrNull() ?: Regex("zip file \"([^\"]+/base\\.apk)\"")
             .find(loader.toString())?.groupValues?.get(1)
 
-    private fun <T> withDexBridge(apk: String, block: (DexKitBridge) -> T): T {
-        System.loadLibrary("dexkit")
-        return DexKitBridge.create(apk).use(block)
-    }
+    private fun currentDataDir(): String? = runCatching {
+        val current = Class.forName("android.app.ActivityThread")
+            .getDeclaredMethod("currentApplication").invoke(null) as? Application
+        current?.applicationInfo?.dataDir
+    }.getOrNull()
 
-    private fun registerInstallerUi(loader: ClassLoader): Boolean {
-        val modern = runCatching { registerModernErrorUi(loader) }.getOrElse {
+    private fun registerInstallerUi(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val guardFile = CrashGuard.appFile(dataDir)
+        val guardSig = CrashGuard.hostSignatureForApk(apkPath)
+        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val modern = runCatching { registerModernErrorUi(loader, apkPath, dataDir) }.getOrElse {
             Log.w(TAG, "Modern installer error layout unsupported", it)
             false
         }
-        val dialog = runCatching { registerDialogErrorUi(loader) }.getOrElse {
+        val dialog = runCatching { registerDialogErrorUi(loader, apkPath, dataDir) }.getOrElse {
             Log.w(TAG, "Dialog installer error layout unsupported", it)
             false
         }
-        val legacy = runCatching { registerLegacyErrorUi(loader) }.getOrElse {
+        val legacy = runCatching { registerLegacyErrorUi(loader, apkPath, dataDir) }.getOrElse {
             Log.w(TAG, "Legacy installer error layout unsupported", it)
             false
         }
         if (modern || dialog || legacy) installerLoader = loader
+        CrashGuard.markHealthy(guardFile, guardSig)
         return modern || dialog || legacy
     }
 
-    private fun registerModernErrorUi(loader: ClassLoader): Boolean {
-        val fragment = loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallationFragment")
+    private fun registerModernErrorUi(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val fragment = runCatching {
+            loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallationFragment")
+        }.getOrNull() ?: run {
+            val apk = apkPath ?: currentApk(loader) ?: return false
+            val bindings = DexFeatureCache.resolveAppFeature(
+                feature = DexFeatureCache.FEATURE_INSTALLER_MODERN,
+                apkPath = apk,
+                dataDir = dataDir,
+                scanner = DexFeatureCache::scanInstallerModernUi,
+            ) ?: return false
+            loader.loadClass(bindings["fragmentClass"] ?: return false)
+        }
         val stage = loader.loadClass("com.android.packageinstaller.v2.model.InstallStage")
         val failed = loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
         check(stage.isAssignableFrom(failed))
@@ -342,9 +373,23 @@ class HookEntry : XposedModule() {
         return true
     }
 
-    private fun registerDialogErrorUi(loader: ClassLoader): Boolean {
-        val fragment = loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallFailedFragment")
-        val failed = loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
+    private fun registerDialogErrorUi(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val cached = runCatching {
+            loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallFailedFragment") to
+                loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
+        }.getOrNull() ?: run {
+            val apk = apkPath ?: currentApk(loader) ?: return false
+            val bindings = DexFeatureCache.resolveAppFeature(
+                feature = DexFeatureCache.FEATURE_INSTALLER_DIALOG,
+                apkPath = apk,
+                dataDir = dataDir,
+                scanner = DexFeatureCache::scanInstallerDialogUi,
+            ) ?: return false
+            val fragClass = loader.loadClass(bindings["fragmentClass"] ?: return false)
+            val failedClass = loader.loadClass(bindings["failedClass"] ?: return false)
+            fragClass to failedClass
+        }
+        val (fragment, failed) = cached
         val create = fragment.getDeclaredMethod("onCreateDialog", Bundle::class.java)
         check(Dialog::class.java.isAssignableFrom(create.returnType))
         val data = fragment.getDeclaredField("mDialogData").apply { isAccessible = true }
@@ -373,8 +418,19 @@ class HookEntry : XposedModule() {
         return true
     }
 
-    private fun registerLegacyErrorUi(loader: ClassLoader): Boolean {
-        val activityClass = loader.loadClass("com.android.packageinstaller.InstallFailed")
+    private fun registerLegacyErrorUi(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
+        val activityClass = runCatching {
+            loader.loadClass("com.android.packageinstaller.InstallFailed")
+        }.getOrNull() ?: run {
+            val apk = apkPath ?: currentApk(loader) ?: return false
+            val bindings = DexFeatureCache.resolveAppFeature(
+                feature = DexFeatureCache.FEATURE_INSTALLER_LEGACY,
+                apkPath = apk,
+                dataDir = dataDir,
+                scanner = DexFeatureCache::scanInstallerLegacyUi,
+            ) ?: return false
+            loader.loadClass(bindings["activityClass"] ?: return false)
+        }
         check(Activity::class.java.isAssignableFrom(activityClass))
         val create = activityClass.getDeclaredMethod("onCreate", Bundle::class.java)
         check(create.returnType == Void.TYPE)
@@ -433,8 +489,18 @@ class HookEntry : XposedModule() {
         return title to body
     }
 
+    private fun systemDexFeature(feature: String): Map<String, String> {
+        val prefs = systemDexPrefs
+            ?: runCatching { getRemotePreferences(DexFeatureCache.SYSTEM_PREFS_GROUP) }.getOrNull()
+                ?.also { systemDexPrefs = it }
+        return DexFeatureCache.readSystemFeature(prefs, feature)
+    }
+
     @SuppressLint("BlockedPrivateApi", "SoonBlockedPrivateApi")
     private fun register(loader: ClassLoader): Boolean {
+        val guardFile = CrashGuard.systemServerFile()
+        val guardSig = Build.FINGERPRINT ?: ""
+        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
         val lowTargetReady = runCatching { registerLowTargetSdk(loader) }.getOrElse {
             Log.w(TAG, "Low target SDK layout unsupported", it)
             false
@@ -454,13 +520,18 @@ class HookEntry : XposedModule() {
             Log.w(TAG, "Verification layout unsupported", it)
             false
         }
-        if (lowTargetReady || signatureReady || downgradeReady || verifierReady) hostLoader = loader
-        return lowTargetReady || signatureReady || downgradeReady || verifierReady
+        val ready = lowTargetReady || signatureReady || downgradeReady || verifierReady
+        if (ready) {
+            hostLoader = loader
+            CrashGuard.markHealthy(guardFile, guardSig)
+        }
+        return ready
     }
 
     private fun registerSelectedVerificationBypass(loader: ClassLoader): Boolean {
-        val session = loader.loadClass("com.android.server.pm.VerifyingSession")
-        val handle = session.getDeclaredMethod("handleStartVerify")
+        val cached = systemDexFeature(DexFeatureCache.FEATURE_PM_VERIFICATION)
+        val session = loader.loadClass(cached["class"] ?: "com.android.server.pm.VerifyingSession")
+        val handle = session.getDeclaredMethod(cached["method"] ?: "handleStartVerify")
         check(handle.returnType == Void.TYPE)
         val flags = session.getDeclaredField("mInstallFlags").apply { isAccessible = true }
         check(flags.type == Int::class.javaPrimitiveType)
@@ -496,10 +567,15 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerDowngrade(loader: ClassLoader): Boolean {
-        val service = loader.loadClass("com.android.server.pm.PackageManagerService")
+        val cached = systemDexFeature(DexFeatureCache.FEATURE_PM_DOWNGRADE)
+        val service = loader.loadClass(cached["class"] ?: "com.android.server.pm.PackageManagerService")
         val packageInfo = loader.loadClass("android.content.pm.PackageInfoLite")
-        val verify = service.getDeclaredMethod("verifyReplacingVersionCode", packageInfo,
-            Long::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+        val verify = service.getDeclaredMethod(
+            cached["method"] ?: "verifyReplacingVersionCode",
+            packageInfo,
+            Long::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType,
+        )
         check(verify.returnType == AndroidPair::class.java)
         val packageName = packageInfo.getField("packageName")
         check(packageName.type == String::class.java)
@@ -544,9 +620,11 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerLowTargetSdk(loader: ClassLoader): Boolean {
+        val cached = systemDexFeature(DexFeatureCache.FEATURE_PM_LOW_TARGET)
         val request = loader.loadClass("com.android.server.pm.InstallRequest")
-        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
-        val prepare = listOf("preparePackage", "preparePackageLI").firstNotNullOfOrNull { name ->
+        val helper = loader.loadClass(cached["class"] ?: "com.android.server.pm.InstallPackageHelper")
+        val prepareNames = listOfNotNull(cached["method"], "preparePackage", "preparePackageLI").distinct()
+        val prepare = prepareNames.firstNotNullOfOrNull { name ->
             runCatching { helper.getDeclaredMethod(name, request) }.getOrNull()
         } ?: error("Unrecognized package preparation method")
         check(prepare.returnType == Void.TYPE)
@@ -599,9 +677,11 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerSignatureUpdate(loader: ClassLoader): Boolean {
+        val cached = systemDexFeature(DexFeatureCache.FEATURE_PM_SIGNATURE)
         val request = loader.loadClass("com.android.server.pm.InstallRequest")
-        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
-        val prepare = listOf("preparePackage", "preparePackageLI").firstNotNullOfOrNull { name ->
+        val helper = loader.loadClass(cached["prepareClass"] ?: "com.android.server.pm.InstallPackageHelper")
+        val prepareNames = listOfNotNull(cached["prepareMethod"], "preparePackage", "preparePackageLI").distinct()
+        val prepare = prepareNames.firstNotNullOfOrNull { name ->
             runCatching { helper.getDeclaredMethod(name, request) }.getOrNull()
         } ?: error("Unrecognized package preparation method")
         check(prepare.returnType == Void.TYPE)
@@ -613,10 +693,17 @@ class HookEntry : XposedModule() {
         val packageSetting = loader.loadClass("com.android.server.pm.PackageSetting")
         val sharedUser = loader.loadClass("com.android.server.pm.SharedUserSetting")
         val signingDetails = loader.loadClass("android.content.pm.SigningDetails")
-        val verifier = loader.loadClass("com.android.server.pm.PackageManagerServiceUtils")
-            .getDeclaredMethod("verifySignatures", packageSetting, sharedUser, packageSetting,
-                signingDetails, Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType)
+        val verifier = loader.loadClass(cached["verifierClass"] ?: "com.android.server.pm.PackageManagerServiceUtils")
+            .getDeclaredMethod(
+                cached["verifierMethod"] ?: "verifySignatures",
+                packageSetting,
+                sharedUser,
+                packageSetting,
+                signingDetails,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType,
+            )
         check(verifier.returnType == Boolean::class.javaPrimitiveType)
         val packageNameField = packageSetting.getDeclaredField("mName").apply { isAccessible = true }
         check(packageNameField.type == String::class.java)
@@ -677,12 +764,15 @@ class HookEntry : XposedModule() {
     }
 
     private fun registerOwnedPermissionUpdate(loader: ClassLoader): Boolean {
-        val helper = loader.loadClass("com.android.server.pm.InstallPackageHelper")
+        val cached = systemDexFeature(DexFeatureCache.FEATURE_PM_OWNED_PERMISSION)
+        val helper = loader.loadClass(cached["class"] ?: "com.android.server.pm.InstallPackageHelper")
         val parsed = loader.loadClass("com.android.internal.pm.parsing.pkg.ParsedPackage")
-        val permissionCheck = runCatching {
-            helper.getDeclaredMethod("doesSignatureMatchForPermissions", String::class.java, parsed,
-                Int::class.javaPrimitiveType)
-        }.getOrNull() ?: helper.declaredMethods.singleOrNull { method ->
+        val methodNames = listOfNotNull(cached["method"], "doesSignatureMatchForPermissions").distinct()
+        val permissionCheck = methodNames.firstNotNullOfOrNull { name ->
+            runCatching {
+                helper.getDeclaredMethod(name, String::class.java, parsed, Int::class.javaPrimitiveType)
+            }.getOrNull()
+        } ?: helper.declaredMethods.singleOrNull { method ->
             method.returnType == Boolean::class.javaPrimitiveType &&
                 method.parameterTypes.contentEquals(arrayOf(String::class.java, parsed,
                     Int::class.javaPrimitiveType))
