@@ -87,6 +87,36 @@ class CompatApplication : Application() {
             key == Settings.GLOBAL_VERIFICATION_SKIP_ENABLED) save(key, enabled)
     }
 
+    /** クラッシュ保護解除エポックをリモート設定へ保存し、全ホストの保護ブロックを解除する。 */
+    internal fun resetCrashGuard(onComplete: (Boolean) -> Unit) {
+        val settings = preferences ?: run {
+            onComplete(false)
+            return
+        }
+        val previous = connection.value ?: run {
+            onComplete(false)
+            return
+        }
+        if (previous.saving) {
+            onComplete(false)
+            return
+        }
+        connection.value = previous.copy(saving = true, saveFailed = false)
+        worker.execute {
+            val saved = runCatching {
+                val prev = settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
+                val next = maxOf(System.currentTimeMillis(), prev + 1L)
+                settings.edit().putLong(Settings.GUARD_RESET_EPOCH, next).commit()
+            }.getOrDefault(false)
+            main.post {
+                if (preferences === settings) {
+                    connection.value = previous.copy(saving = false, saveFailed = !saved)
+                }
+                onComplete(saved)
+            }
+        }
+    }
+
     private fun save(key: String, enabled: Boolean) {
         val settings = preferences ?: return
         val bound = service ?: return

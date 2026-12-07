@@ -7,4 +7,5 @@ internal object Settings {
     const val GLOBAL_SIGNATURE_ENABLED = "global_signature_enabled"
     const val GLOBAL_DOWNGRADE_ENABLED = "global_downgrade_enabled"
     const val GLOBAL_VERIFICATION_SKIP_ENABLED = "global_verification_skip_enabled"
+    const val GUARD_RESET_EPOCH = "guard_reset_epoch"
 }

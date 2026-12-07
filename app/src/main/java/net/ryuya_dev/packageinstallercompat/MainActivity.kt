@@ -9,10 +9,12 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.R as MaterialR
+import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.color.MaterialColors
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
 
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +39,24 @@ class MainActivity : AppCompatActivity() {
         val skipVerification = findViewById<MaterialSwitch>(R.id.skip_verification_toggle)
         val statusCard = findViewById<MaterialCardView>(R.id.status_card)
         val status = findViewById<TextView>(R.id.connection_status)
+        val resetCrashGuard = findViewById<MaterialButton>(R.id.reset_crash_guard)
+
+        resetCrashGuard.setOnClickListener {
+            MaterialAlertDialogBuilder(this)
+                .setTitle(R.string.crash_guard_reset)
+                .setMessage(R.string.crash_guard_reset_confirm)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.crash_guard_reset_action) { _, _ ->
+                    app.resetCrashGuard { saved ->
+                        Snackbar.make(
+                            scroll,
+                            if (saved) R.string.crash_guard_reset_done else R.string.setting_error,
+                            Snackbar.LENGTH_LONG,
+                        ).show()
+                    }
+                }
+                .show()
+        }
 
         ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
             val safeArea = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
@@ -57,6 +77,7 @@ class MainActivity : AppCompatActivity() {
             bind(skipVerification, state, state.globalVerificationSkipEnabled, R.string.confirm_skip_verification) {
                 app.setGlobalBypass(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, it)
             }
+            resetCrashGuard.isEnabled = state.framework != null && !state.saving
             renderConnectionStatus(state, statusCard, status)
         }
     }

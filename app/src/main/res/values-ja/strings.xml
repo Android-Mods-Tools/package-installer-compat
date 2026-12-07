@@ -142,4 +142,10 @@
     <string name="error_samsung_parasol_detail">Samsung Parasolの保護判定で拒否されました。下のシステム詳細を確認してください。</string>
     <string name="error_code">エラーコード: %1$d</string>
     <string name="error_system_detail">システムの詳細: %1$s</string>
+    <string name="crash_guard_title">クラッシュ保護</string>
+    <string name="crash_guard_summary">起動時の連続失敗を検知するとフックを自動停止します。ここから system_server・パッケージインストーラー・Play ストア・Galaxy Store のブロックを解除できます。</string>
+    <string name="crash_guard_reset">クラッシュ保護を解除</string>
+    <string name="crash_guard_reset_confirm">すべての対象ホストのクラッシュ保護を解除しますか？</string>
+    <string name="crash_guard_reset_action">解除する</string>
+    <string name="crash_guard_reset_done">クラッシュ保護を解除しました。対象アプリを再起動（system_server の場合は端末再起動）すると反映されます。</string>
 </resources>

@@ -152,14 +152,21 @@ class HookEntry : XposedModule() {
     private fun skipsVerification(): Boolean =
         preference(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false, RemoteFlags.SKIP_VERIFICATION)
 
+    /** GUI から保存されたクラッシュ保護解除エポックを取得する。 */
+    private fun guardResetEpoch(): Long = runCatching {
+        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
+        settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
+    }.getOrDefault(0L)
+
     private fun registerGalaxyStore(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
         val guardFile = CrashGuard.appFile(dataDir)
         val guardSig = CrashGuard.hostSignatureForApk(apkPath)
-        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val resetEpoch = guardResetEpoch()
+        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) return false
         val candidate = discoverStorePrecheck(loader, apkPath, dataDir)
             ?: run {
                 Log.w(TAG, "Galaxy Store signature precheck symbol not found")
-                CrashGuard.markHealthy(guardFile, guardSig)
+                CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
                 return false
             }
         val getGuid = candidate.parameterTypes[0].getMethod("getGUID")
@@ -179,7 +186,7 @@ class HookEntry : XposedModule() {
                 null
             }
         galaxyStoreLoader = loader
-        CrashGuard.markHealthy(guardFile, guardSig)
+        CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
         Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
@@ -187,11 +194,12 @@ class HookEntry : XposedModule() {
     private fun registerPlayStore(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
         val guardFile = CrashGuard.appFile(dataDir)
         val guardSig = CrashGuard.hostSignatureForApk(apkPath)
-        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val resetEpoch = guardResetEpoch()
+        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) return false
         val (candidate, packageName) = discoverPlayCertificateMatch(loader, apkPath, dataDir)
             ?: run {
                 Log.w(TAG, "Play Store certificate match symbol not found")
-                CrashGuard.markHealthy(guardFile, guardSig)
+                CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
                 return false
             }
         packageName.isAccessible = true
@@ -209,7 +217,7 @@ class HookEntry : XposedModule() {
                 } else result
             }
         playStoreLoader = loader
-        CrashGuard.markHealthy(guardFile, guardSig)
+        CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
         Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
@@ -302,7 +310,8 @@ class HookEntry : XposedModule() {
     private fun registerInstallerUi(loader: ClassLoader, apkPath: String?, dataDir: String?): Boolean {
         val guardFile = CrashGuard.appFile(dataDir)
         val guardSig = CrashGuard.hostSignatureForApk(apkPath)
-        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val resetEpoch = guardResetEpoch()
+        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) return false
         val modern = runCatching { registerModernErrorUi(loader, apkPath, dataDir) }.getOrElse {
             Log.w(TAG, "Modern installer error layout unsupported", it)
             false
@@ -316,7 +325,7 @@ class HookEntry : XposedModule() {
             false
         }
         if (modern || dialog || legacy) installerLoader = loader
-        CrashGuard.markHealthy(guardFile, guardSig)
+        CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
         return modern || dialog || legacy
     }
 
@@ -500,7 +509,8 @@ class HookEntry : XposedModule() {
     private fun register(loader: ClassLoader): Boolean {
         val guardFile = CrashGuard.systemServerFile()
         val guardSig = Build.FINGERPRINT ?: ""
-        if (!CrashGuard.beginAttempt(guardFile, guardSig)) return false
+        val resetEpoch = guardResetEpoch()
+        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) return false
         val lowTargetReady = runCatching { registerLowTargetSdk(loader) }.getOrElse {
             Log.w(TAG, "Low target SDK layout unsupported", it)
             false
@@ -523,7 +533,7 @@ class HookEntry : XposedModule() {
         val ready = lowTargetReady || signatureReady || downgradeReady || verifierReady
         if (ready) {
             hostLoader = loader
-            CrashGuard.markHealthy(guardFile, guardSig)
+            CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
         }
         return ready
     }

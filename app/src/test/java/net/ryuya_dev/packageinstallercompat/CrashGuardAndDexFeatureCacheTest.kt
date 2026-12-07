@@ -36,6 +36,17 @@ class CrashGuardAndDexFeatureCacheTest {
         )
         assertTrue(afterHostUpdate)
         assertEquals(1, hostUpdated.strikes)
+
+        val (afterEpochReset, epochReset) = CrashGuard.evaluateBegin(
+            blockedState,
+            moduleVersion = 27,
+            hostSignature = "fp1|100|1",
+            resetEpoch = 1796650000000L,
+        )
+        assertTrue(afterEpochReset)
+        assertEquals(1, epochReset.strikes)
+        assertEquals(1796650000000L, epochReset.resetEpoch)
+        assertFalse(epochReset.disabled)
     }
 
     @Test
