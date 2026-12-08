@@ -1,5 +1,6 @@
 package net.ryuya_dev.packageinstallercompat
 
+import android.content.Context
 import android.os.Build
 import android.util.Log
 import java.io.File
@@ -14,7 +15,7 @@ import java.util.Properties
 internal object CrashGuard {
     private const val TAG = "PackageInstallerCompat"
     private const val SYSTEM_SERVER_FILE = "/data/system/packageinstallercompat_crash_guard.properties"
-    private const val APP_FILE_NAME = "packageinstallercompat_crash_guard.properties"
+    internal const val GUARD_DIR_NAME = "packageinstallercompat_guard"
     internal const val MAX_STRIKES = 3
 
     internal data class State(
@@ -68,18 +69,88 @@ internal object CrashGuard {
         resetEpoch = resetEpoch,
     )
 
+    /** system_server 用の永続状態ファイルを返す。 */
     fun systemServerFile(): File = File(SYSTEM_SERVER_FILE)
 
-    fun appFile(dataDir: String?): File? = dataDir?.takeIf { it.isNotBlank() }?.let {
-        File(File(it, "cache"), APP_FILE_NAME)
+    /** プロセス名をファイル名として安全な文字列へ正規化する。 */
+    internal fun sanitizeProcessName(processName: String?): String {
+        val cleaned = processName?.trim()
+            ?.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            ?.take(96)
+        return if (cleaned.isNullOrBlank()) "main" else cleaned
     }
 
-    fun hostSignatureForApk(apkPath: String?): String {
-        val fp = Build.FINGERPRINT ?: ""
+    /**
+     * アプリホスト用の状態ファイルを DE ストレージの専用サブディレクトリ配下に生成する。
+     * プロセス名別にファイルを分離し、Play Store などのマルチプロセス競合を防ぐ。
+     */
+    fun appFile(
+        context: Context? = null,
+        deviceProtectedDataDir: String? = null,
+        dataDir: String? = null,
+        processName: String? = null,
+    ): File? {
+        val baseFilesDir = resolveDeviceProtectedFilesDir(context, deviceProtectedDataDir, dataDir)
+            ?: return null
+        val guardDir = File(baseFilesDir, GUARD_DIR_NAME)
+        val sanitizedProcess = sanitizeProcessName(processName)
+        return File(guardDir, "crash_guard_$sanitizedProcess.properties")
+    }
+
+    /** DE ストレージの files ディレクトリを優先的に解決する（cache は使用しない）。 */
+    internal fun resolveDeviceProtectedFilesDir(
+        context: Context? = null,
+        deviceProtectedDataDir: String? = null,
+        dataDir: String? = null,
+    ): File? {
+        if (context != null) {
+            val fromContext = runCatching {
+                context.createDeviceProtectedStorageContext().filesDir
+            }.getOrNull()
+            if (fromContext != null) return fromContext
+        }
+        val deDir = deviceProtectedDataDir?.takeIf { it.isNotBlank() }
+        if (deDir != null) return File(deDir, "files")
+        val ceDir = dataDir?.takeIf { it.isNotBlank() }
+        if (ceDir != null) return File(ceDir, "files")
+        return null
+    }
+
+    /** system_server 用のホスト識別署名を生成する。 */
+    fun hostSignatureForSystemServer(
+        fingerprint: String = safeFingerprint(),
+        sdkInt: Int = safeSdkInt(),
+    ): String = "$fingerprint|$sdkInt"
+
+    /** アプリホスト用のホスト識別署名を生成する。 */
+    fun hostSignatureForApk(
+        apkPath: String?,
+        hostVersionCode: Long = 0L,
+        splitSourceDirs: Array<String>? = null,
+        fingerprint: String = safeFingerprint(),
+        sdkInt: Int = safeSdkInt(),
+    ): String {
         val file = apkPath?.let { File(it) }?.takeIf { it.isFile }
-        return if (file != null) "$fp|${file.length()}|${file.lastModified()}" else fp
+        val basePart = if (file != null) {
+            "${file.path}|${file.length()}|${file.lastModified()}"
+        } else {
+            apkPath.orEmpty()
+        }
+        val splitPart = splitSourceDirs
+            ?.filter { it.isNotBlank() }
+            ?.sorted()
+            ?.joinToString(",") { path ->
+                val split = File(path)
+                if (split.isFile) "$path:${split.length()}:${split.lastModified()}" else path
+            }
+            .orEmpty()
+        return "$fingerprint|$sdkInt|$hostVersionCode|$basePart|$splitPart"
     }
 
+    /**
+     * 起動試行を記録し、フック実行を許可するかどうかを返す。
+     * ファイルロックでマルチスレッド・マルチプロセス競合を防ぐ。
+     */
     @Synchronized
     fun beginAttempt(
         file: File?,
@@ -88,16 +159,21 @@ internal object CrashGuard {
         resetEpoch: Long = 0L,
     ): Boolean {
         if (file == null) return true
-        val current = readState(file)
-        val (allowed, next) = evaluateBegin(current, moduleVersion, hostSignature, resetEpoch)
-        if (!allowed) {
-            Log.w(TAG, "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}")
-            return false
+        return withFileLock(file) {
+            val current = readState(file)
+            val (allowed, next) = evaluateBegin(current, moduleVersion, hostSignature, resetEpoch)
+            if (!allowed) {
+                logWarn(
+                    "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}",
+                )
+                return@withFileLock false
+            }
+            writeState(file, next)
+            true
         }
-        writeState(file, next)
-        return true
     }
 
+    /** 起動後の安定稼働を確認した段階でストライク数をリセットする。 */
     @Synchronized
     fun markHealthy(
         file: File?,
@@ -106,27 +182,47 @@ internal object CrashGuard {
         resetEpoch: Long = 0L,
     ) {
         if (file == null) return
-        val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else readState(file).resetEpoch
-        writeState(file, evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch))
+        withFileLock(file) {
+            val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else readState(file).resetEpoch
+            writeState(file, evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch))
+        }
     }
 
-    internal fun readState(file: File): State = runCatching {
-        if (!file.isFile || !file.canRead()) return@runCatching State()
-        val props = Properties()
-        FileInputStream(file).use { props.load(it) }
-        State(
-            moduleVersion = props.getProperty("moduleVersion", "0").toIntOrNull() ?: 0,
-            hostSignature = props.getProperty("hostSignature", ""),
-            strikes = props.getProperty("strikes", "0").toIntOrNull() ?: 0,
-            disabled = props.getProperty("disabled", "false").toBoolean(),
-            resetEpoch = props.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L,
-        )
-    }.getOrDefault(State())
+    /** 現在の保存状態からストライク数を読み取る。 */
+    @Synchronized
+    fun readCurrentStrikes(file: File?): Int {
+        if (file == null) return 0
+        return readState(file).strikes
+    }
 
-    internal fun writeState(file: File, state: State) {
-        runCatching {
+    internal fun readState(file: File): State {
+        if (!file.isFile) return State()
+        return runCatching {
+            val props = Properties()
+            FileInputStream(file).use { props.load(it) }
+            State(
+                moduleVersion = props.getProperty("moduleVersion", "0").toIntOrNull() ?: 0,
+                hostSignature = props.getProperty("hostSignature", ""),
+                strikes = props.getProperty("strikes", "0").toIntOrNull() ?: 0,
+                disabled = props.getProperty("disabled", "false").toBoolean(),
+                resetEpoch = props.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L,
+            )
+        }.onFailure { error ->
+            logWarn("CRASH_GUARD_READ_FAILED file=${file.absolutePath}", error)
+        }.getOrDefault(State())
+    }
+
+    /**
+     * 一時ファイルへの書込・fd.sync()・原子リネームでクラッシュ耐性を確保して保存する。
+     * I/O または SELinux 例外は黙殺せず警告ログへ記録する。
+     */
+    internal fun writeState(file: File, state: State): Boolean {
+        return runCatching {
             val parent = file.parentFile
-            if (parent != null && !parent.exists()) parent.mkdirs()
+            if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
+                logWarn("CRASH_GUARD_MKDIR_FAILED dir=${parent.absolutePath}")
+                return@runCatching false
+            }
             val props = Properties().apply {
                 setProperty("moduleVersion", state.moduleVersion.toString())
                 setProperty("hostSignature", state.hostSignature)
@@ -134,9 +230,59 @@ internal object CrashGuard {
                 setProperty("disabled", state.disabled.toString())
                 setProperty("resetEpoch", state.resetEpoch.toString())
             }
-            val temp = File(file.parentFile, "${file.name}.tmp")
-            FileOutputStream(temp).use { props.store(it, "PackageInstallerCompat CrashGuard") }
-            if (!temp.renameTo(file)) temp.delete()
+            val temp = File(
+                file.parentFile,
+                "${file.name}.${System.nanoTime()}.tmp",
+            )
+            FileOutputStream(temp).use { fos ->
+                props.store(fos, "PackageInstallerCompat CrashGuard")
+                fos.flush()
+                fos.fd.sync()
+            }
+            if (!temp.renameTo(file)) {
+                logWarn("CRASH_GUARD_RENAME_FAILED from=${temp.absolutePath} to=${file.absolutePath}")
+                temp.delete()
+                return@runCatching false
+            }
+            true
+        }.onFailure { error ->
+            logWarn("CRASH_GUARD_WRITE_FAILED file=${file.absolutePath}", error)
+        }.getOrDefault(false)
+    }
+
+    private fun <T> withFileLock(file: File, block: () -> T): T {
+        val parent = file.parentFile
+        if (parent != null && !parent.exists()) {
+            runCatching { parent.mkdirs() }
+        }
+        val lockFile = File(parent, "${file.name}.lock")
+        val lockStream = runCatching { FileOutputStream(lockFile) }
+            .onFailure { error ->
+                logWarn("CRASH_GUARD_LOCK_OPEN_FAILED file=${lockFile.absolutePath}", error)
+            }
+            .getOrNull()
+        if (lockStream == null) return block()
+        return lockStream.use { stream ->
+            val lock = runCatching { stream.channel.lock() }
+                .onFailure { error ->
+                    logWarn("CRASH_GUARD_LOCK_FAILED file=${lockFile.absolutePath}", error)
+                }
+                .getOrNull()
+            try {
+                block()
+            } finally {
+                runCatching { lock?.release() }
+            }
+        }
+    }
+
+    private fun safeFingerprint(): String = runCatching { Build.FINGERPRINT }.getOrNull().orEmpty()
+
+    private fun safeSdkInt(): Int = runCatching { Build.VERSION.SDK_INT }.getOrDefault(0)
+
+    private fun logWarn(message: String, error: Throwable? = null) {
+        runCatching {
+            if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
         }
     }
 }

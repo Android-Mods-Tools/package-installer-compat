@@ -143,6 +143,12 @@
     <string name="error_code">エラーコード: %1$d</string>
     <string name="error_system_detail">システムの詳細: %1$s</string>
     <string name="crash_guard_title">クラッシュ保護</string>
+    <string name="crash_guard_status_ok">状態: 正常（ブロック中のホストはありません）</string>
+    <string name="crash_guard_status_blocked">状態: ブロック発動中（停止中: %1$s）</string>
+    <string name="crash_guard_host_system_server">system_server</string>
+    <string name="crash_guard_host_installer">パッケージインストーラー</string>
+    <string name="crash_guard_host_play_store">Play ストア</string>
+    <string name="crash_guard_host_galaxy_store">Galaxy Store</string>
     <string name="crash_guard_summary">起動時の連続失敗を検知するとフックを自動停止します。ここから system_server・パッケージインストーラー・Play ストア・Galaxy Store のブロックを解除できます。</string>
     <string name="crash_guard_reset">クラッシュ保護を解除</string>
     <string name="crash_guard_reset_confirm">すべての対象ホストのクラッシュ保護を解除しますか？</string>

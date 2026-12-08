@@ -1,4 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <queries>
+        <package android:name="com.google.android.packageinstaller" />
+        <package android:name="com.android.packageinstaller" />
+        <package android:name="com.sec.android.app.samsungapps" />
+        <package android:name="com.android.vending" />
+    </queries>
+
     <application
         android:name=".CompatApplication"
         android:allowBackup="false"
@@ -7,6 +14,12 @@
         android:description="@string/description"
         android:localeConfig="@xml/locales_config"
         android:theme="@style/AppTheme">
+
+        <provider
+            android:name=".GuardStatusProvider"
+            android:authorities="net.ryuya_dev.packageinstallercompat.guard_status"
+            android:directBootAware="true"
+            android:exported="true" />
 
         <activity android:name=".LicensesActivity" android:exported="false" />
         <activity android:name=".MainActivity" android:exported="true">

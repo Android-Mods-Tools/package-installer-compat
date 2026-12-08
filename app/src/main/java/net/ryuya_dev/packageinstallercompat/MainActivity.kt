@@ -39,6 +39,8 @@ class MainActivity : AppCompatActivity() {
         val skipVerification = findViewById<MaterialSwitch>(R.id.skip_verification_toggle)
         val statusCard = findViewById<MaterialCardView>(R.id.status_card)
         val status = findViewById<TextView>(R.id.connection_status)
+        val crashGuardCard = findViewById<MaterialCardView>(R.id.crash_guard_card)
+        val crashGuardStatus = findViewById<TextView>(R.id.crash_guard_status)
         val resetCrashGuard = findViewById<MaterialButton>(R.id.reset_crash_guard)
 
         resetCrashGuard.setOnClickListener {
@@ -79,7 +81,13 @@ class MainActivity : AppCompatActivity() {
             }
             resetCrashGuard.isEnabled = state.framework != null && !state.saving
             renderConnectionStatus(state, statusCard, status)
+            renderCrashGuardStatus(state, crashGuardCard, crashGuardStatus)
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        (application as CompatApplication).refreshCrashGuardStatus()
     }
 
     private fun bind(
@@ -121,5 +129,29 @@ class MainActivity : AppCompatActivity() {
         card.setCardBackgroundColor(MaterialColors.getColor(card, containerColor))
         text.setTextColor(MaterialColors.getColor(text, textColor))
         text.text = message
+    }
+
+    /** クラッシュ保護のブロック発動状態をカードとステータス表示へ反映する。 */
+    private fun renderCrashGuardStatus(state: Connection, card: MaterialCardView, text: TextView) {
+        val blocked = state.blockedGuardHosts
+        if (blocked.isEmpty()) {
+            card.setCardBackgroundColor(MaterialColors.getColor(card, MaterialR.attr.colorSurfaceContainerHighest))
+            text.setTextColor(MaterialColors.getColor(text, MaterialR.attr.colorOnSurfaceVariant))
+            text.text = getString(R.string.crash_guard_status_ok)
+        } else {
+            val labels = blocked.map { formatHostLabel(it) }.distinct().joinToString(", ")
+            card.setCardBackgroundColor(MaterialColors.getColor(card, MaterialR.attr.colorErrorContainer))
+            text.setTextColor(MaterialColors.getColor(text, MaterialR.attr.colorOnErrorContainer))
+            text.text = getString(R.string.crash_guard_status_blocked, labels)
+        }
+    }
+
+    private fun formatHostLabel(host: String): String = when (host) {
+        GuardStatusStore.HOST_SYSTEM_SERVER -> getString(R.string.crash_guard_host_system_server)
+        GuardStatusStore.HOST_INSTALLER_GOOGLE,
+        GuardStatusStore.HOST_INSTALLER_AOSP -> getString(R.string.crash_guard_host_installer)
+        GuardStatusStore.HOST_PLAY_STORE -> getString(R.string.crash_guard_host_play_store)
+        GuardStatusStore.HOST_GALAXY_STORE -> getString(R.string.crash_guard_host_galaxy_store)
+        else -> host
     }
 }

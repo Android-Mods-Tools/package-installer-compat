@@ -19,6 +19,8 @@ internal data class Connection(
     val globalSignatureEnabled: Boolean = false,
     val globalDowngradeEnabled: Boolean = false,
     val globalVerificationSkipEnabled: Boolean = false,
+    val guardResetEpoch: Long = 0L,
+    val blockedGuardHosts: List<String> = emptyList(),
     val saving: Boolean = false,
     val saveFailed: Boolean = false,
 )
@@ -33,16 +35,27 @@ class CompatApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        DexFeatureCache.configureModule(applicationInfo)
         DynamicColors.applyToActivitiesIfAvailable(this)
+        refreshCrashGuardStatus()
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(bound: XposedService) {
                 main.post {
                     service = bound
                     preferences = null
-                    connection.value = Connection()
+                    val existingBlocked = connection.value?.blockedGuardHosts.orEmpty()
+                    connection.value = Connection(blockedGuardHosts = existingBlocked)
                     worker.execute {
                         val loaded = runCatching {
                             val settings = bound.getRemotePreferences(Settings.GROUP)
+                            val resetEpoch = settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
+                            val blocked = runCatching {
+                                GuardStatusStore.activeBlockedHosts(
+                                    context = this@CompatApplication,
+                                    currentModuleVersion = BuildConfig.VERSION_CODE,
+                                    currentResetEpoch = resetEpoch,
+                                )
+                            }.getOrDefault(emptyList())
                             settings to Connection(
                                 framework = bound.frameworkName,
                                 allowLowTargetSdk = settings.getBoolean(Settings.ALLOW_LOW_TARGET_SDK, false),
@@ -51,10 +64,12 @@ class CompatApplication : Application() {
                                 globalDowngradeEnabled = settings.getBoolean(Settings.GLOBAL_DOWNGRADE_ENABLED, false),
                                 globalVerificationSkipEnabled = settings.getBoolean(
                                     Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false),
+                                guardResetEpoch = resetEpoch,
+                                blockedGuardHosts = blocked,
                             )
                         }.getOrNull() ?: return@execute
                         runCatching { RemoteFlags.write(bound, RemoteFlags.from(loaded.second)) }
-                        runCatching { DexFeatureCache.syncSystemServerFeatures(bound) }
+                        runCatching { DexFeatureCache.syncSystemServerFeatures(bound, this@CompatApplication) }
                         main.post {
                             if (service === bound) {
                                 preferences = loaded.first
@@ -70,11 +85,32 @@ class CompatApplication : Application() {
                     if (service === dead) {
                         service = null
                         preferences = null
-                        connection.value = Connection()
+                        val existingBlocked = connection.value?.blockedGuardHosts.orEmpty()
+                        connection.value = Connection(blockedGuardHosts = existingBlocked)
                     }
                 }
             }
         })
+    }
+
+    /** 保存済みのクラッシュ保護ブロック状態を再読込して UI へ反映する。 */
+    internal fun refreshCrashGuardStatus() {
+        val currentEpoch = connection.value?.guardResetEpoch ?: 0L
+        worker.execute {
+            val blocked = runCatching {
+                GuardStatusStore.activeBlockedHosts(
+                    context = this@CompatApplication,
+                    currentModuleVersion = BuildConfig.VERSION_CODE,
+                    currentResetEpoch = currentEpoch,
+                )
+            }.getOrDefault(emptyList())
+            main.post {
+                val latest = connection.value ?: Connection()
+                if (latest.blockedGuardHosts != blocked) {
+                    connection.value = latest.copy(blockedGuardHosts = blocked)
+                }
+            }
+        }
     }
 
     internal fun setLowTargetSdkAllowed(enabled: Boolean) = save(Settings.ALLOW_LOW_TARGET_SDK, enabled)
@@ -103,14 +139,24 @@ class CompatApplication : Application() {
         }
         connection.value = previous.copy(saving = true, saveFailed = false)
         worker.execute {
+            var nextEpoch = previous.guardResetEpoch
             val saved = runCatching {
                 val prev = settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
-                val next = maxOf(System.currentTimeMillis(), prev + 1L)
-                settings.edit().putLong(Settings.GUARD_RESET_EPOCH, next).commit()
+                nextEpoch = maxOf(System.currentTimeMillis(), prev + 1L)
+                val committed = settings.edit().putLong(Settings.GUARD_RESET_EPOCH, nextEpoch).commit()
+                if (committed) {
+                    runCatching { GuardStatusStore.clearAll(this@CompatApplication) }
+                }
+                committed
             }.getOrDefault(false)
             main.post {
                 if (preferences === settings) {
-                    connection.value = previous.copy(saving = false, saveFailed = !saved)
+                    connection.value = previous.copy(
+                        guardResetEpoch = if (saved) nextEpoch else previous.guardResetEpoch,
+                        blockedGuardHosts = if (saved) emptyList() else previous.blockedGuardHosts,
+                        saving = false,
+                        saveFailed = !saved,
+                    )
                 }
                 onComplete(saved)
             }

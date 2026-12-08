@@ -143,6 +143,12 @@
     <string name="error_code">Error code: %1$d</string>
     <string name="error_system_detail">System detail: %1$s</string>
     <string name="crash_guard_title">Crash protection</string>
+    <string name="crash_guard_status_ok">Status: Active (no hosts blocked)</string>
+    <string name="crash_guard_status_blocked">Status: Protection triggered (hooks paused for %1$s)</string>
+    <string name="crash_guard_host_system_server">system_server</string>
+    <string name="crash_guard_host_installer">Package Installer</string>
+    <string name="crash_guard_host_play_store">Play Store</string>
+    <string name="crash_guard_host_galaxy_store">Galaxy Store</string>
     <string name="crash_guard_summary">Pauses hooks automatically after repeated startup failures. Reset here to clear blocks for system_server, Package Installer, Play Store, and Galaxy Store.</string>
     <string name="crash_guard_reset">Reset crash protection</string>
     <string name="crash_guard_reset_confirm">Clear crash protection blocks for all target hosts?</string>
