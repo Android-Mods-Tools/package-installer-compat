@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import androidx.lifecycle.MutableLiveData
 import com.google.android.material.color.DynamicColors
+import com.google.android.material.color.DynamicColorsOptions
 import io.github.libxposed.service.XposedService
 import io.github.libxposed.service.XposedServiceHelper
 import java.util.concurrent.LinkedBlockingQueue
@@ -36,7 +37,10 @@ class CompatApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         DexFeatureCache.configureModule(applicationInfo)
-        DynamicColors.applyToActivitiesIfAvailable(this)
+        val options = DynamicColorsOptions.Builder()
+            .setPrecondition { _, _ -> isMaterialYouEnabled(this) }
+            .build()
+        DynamicColors.applyToActivitiesIfAvailable(this, options)
         refreshCrashGuardStatus()
         XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
             override fun onServiceBind(bound: XposedService) {

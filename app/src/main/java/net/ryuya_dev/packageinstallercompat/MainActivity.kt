@@ -20,6 +20,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        insertMaterialYouCard(findViewById(R.id.licenses))
         findViewById<View>(R.id.licenses).setOnClickListener {
             startActivity(android.content.Intent(this, LicensesActivity::class.java))
         }
