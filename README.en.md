@@ -1,15 +1,15 @@
 # Package Installer Compatibility
 
-Requires Android 15 (API 35) or later, root, and a Vector build supporting libxposed API 102.
-
 [日本語](README.md) · English
-
-[GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases)
 
 A Vector module with in-app switches for installation compatibility. It applies to installs through file managers, stores, and ADB.
 
-1. Install the signed APK.
-2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Load the system hooks once.
+## Installation and updates
+
+v0.2.30 supports only `arm64-v8a` devices running Android 15 (API 35) or later. It requires root and a Vector build supporting libxposed API 102.
+
+1. Install or update the module using the signed APK from [GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases) or through [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager).
+2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Reload the framework once during initial setup.
 3. Turn on the switches you need. Changes apply to subsequent installations.
 
 ## Switches
@@ -17,20 +17,34 @@ A Vector module with in-app switches for installation compatibility. It applies 
 | Switch | Effect | Default |
 | --- | --- | --- |
 | Allow low target SDK installs | Bypasses rejection solely due to an old target SDK | Off |
-| Allow signature changes for all apps | Permits updates signed with another certificate, including permissions owned by that app; also applies to on-device certificate checks in Galaxy Store and Google Play Store | Off |
+| Allow signature changes for all apps | Allows updates signed with a different certificate and lets the app redeclare its own permissions. Also applies to on-device certificate checks in Galaxy Store and Google Play Store | Off |
 | Allow downgrades for all apps | Bypasses ordinary version and revision downgrade rejection | Off |
 | Skip Play Protect prompt for all apps | Skips install-time app verification | Off |
 | Explain install errors | Shows the specific failure reason and code in the system installer | On |
 
-Signature changes and downgrades can be enabled together. Previously selected APKs and packages are **not** migrated into the new all-app settings. The new switches start off, so enable the ones you want after upgrading.
+Signature changes and downgrades can be enabled together. Individual APK and package selections from earlier versions do not carry over to the all-app settings. These switches are off by default, so enable the ones you need after upgrading.
 
 System apps, shared UIDs, APEX packages, and other unsupported structures remain excluded where the corresponding hook cannot safely handle them. APK signature validation, permission-model and sandbox checks, and device policy remain in place. Older app code may not understand data written by a newer version. The module cannot make a store offer an update that its server does not provide.
 
-## Cached discovery and crash protection
+## DexKit cache and crash protection
 
-- **Per-feature cache and system scanning**: App-side hook targets (Package Installer, Google Play Store, and Galaxy Store) are resolved dynamically per feature and cached persistently per APK and module version. System framework (`services.jar`) targets are scanned from the module app process and shared via cached preferences to avoid rescanning on every boot. After an OS or target-app update, open the app once to refresh the cache.
-- **Crash protection**: Repeated startup failures automatically pause hooks for the affected host (Android System, Package Installer, Google Play Store, or Galaxy Store). Blocks reset automatically when the module, OS build, or target app is updated, and can also be cleared manually from **Reset crash protection** in the app (reopen affected apps, or reboot for Android System, to apply).
+- **Cached results** — The module resolves hook targets for Package Installer, Google Play Store, and Galaxy Store per feature and caches the results by target APK, OS build, and module version. Temporary scan errors are never cached as missing targets.
+- **System scanning** — The module app scans `services.jar` and shares the results with Android System (`system_server`) through preferences to avoid rescanning on every boot. After updating the OS or a target app, open the module app once to refresh the cache.
+- **Protection status** — Repeated startup failures automatically pause hooks only for the affected host. **Crash protection** in the app lists the names of any hosts with paused hooks (`system_server`, Package Installer, Google Play Store, or Galaxy Store). Each host’s status is saved in device-encrypted (DE) storage for Direct Boot support.
+- **Resetting protection** — Updating the module, OS build, or target APK automatically clears the corresponding block. Select **Reset crash protection** to clear blocks for all hosts manually. Restart the affected apps after a reset. For `system_server`, reboot the device.
+
+## Appearance and licenses
+
+The app uses Material 3 (DayNight). The **Material You** switch controls whether app colors follow your wallpaper (Dynamic Color). It is on by default. The app uses the standard blue theme when the switch is off or the device does not support Dynamic Color.
+
+The app is distributed under the [MIT License](LICENSE). Third-party notices are available in [NOTICE.md](NOTICE.md) and under **Open source licenses** in the app.
+
+The full-screen license view groups the app and libraries separately. Search by name, license, or ID. For entries with attribution or notices, switch between **License text** and **Notices**. You can copy the displayed text.
 
 ## Development
 
-Use JDK 27, Android SDK 37.2, and Build Tools 37.0.0. Verify with `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` and build the signed APK with `bash tools/build-release.sh`. See the [development notes](docs/development.md).
+Use JDK 27, Android SDK 37.2, and Build Tools 37.0.0. The SDK settings are `minSdk 35`, `targetSdk 37`, and `compileSdk 37.2`.
+
+The release APK targets only `arm64-v8a` and keeps only Japanese and English translations (`ja` and `en`). The build enables R8 code shrinking and resource shrinking and excludes unnecessary metadata. JNI libraries are stored uncompressed for direct loading from the APK (`useLegacyPackaging = false`).
+
+Verify with `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` and build the signed APK with `bash tools/build-release.sh`. See the [development notes](docs/development.md).
