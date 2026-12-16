@@ -33,6 +33,7 @@ import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.luckypray.dexkit.DexKitBridge
 
 class HookEntry : XposedModule() {
@@ -89,6 +90,7 @@ class HookEntry : XposedModule() {
     }.apply { allowCoreThreadTimeOut(true) }
 
     private val healthyTasks = ConcurrentHashMap<String, ScheduledFuture<*>>()
+    private val attachHookRegistered = AtomicBoolean(false)
     private val reloadGeneration = AtomicInteger(0)
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
@@ -282,11 +284,12 @@ class HookEntry : XposedModule() {
         strikes: Int,
         resetEpoch: Long,
         delayMs: Long = 0L,
+        reportContext: Context? = null,
     ) {
         val expectedGen = reloadGeneration.get()
         scheduler.schedule({
             if (reloadGeneration.get() != expectedGen) return@schedule
-            reportGuardStatus(host, processName, blocked, strikes, resetEpoch)
+            reportGuardStatus(host, processName, blocked, strikes, resetEpoch, reportContext)
         }, delayMs, TimeUnit.MILLISECONDS)
     }
 
@@ -296,8 +299,9 @@ class HookEntry : XposedModule() {
         blocked: Boolean,
         strikes: Int,
         resetEpoch: Long,
+        reportContext: Context? = null,
     ) {
-        val context = currentContext() ?: return
+        val context = reportContext ?: currentContext() ?: return
         runCatching {
             val client = context.contentResolver.acquireUnstableContentProviderClient(GuardStatusProvider.URI)
                 ?: return@runCatching
@@ -363,36 +367,111 @@ class HookEntry : XposedModule() {
         settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
     }.getOrDefault(0L)
 
-    private fun registerGalaxyStore(
-        loader: ClassLoader,
+    private data class AppGuard(
+        val context: Context?,
+        val processName: String,
+        val file: File?,
+        val signature: String,
+        val resetEpoch: Long,
+    )
+
+    /** 起動時に許可された場合は従来どおり登録し、拒否された場合だけ照合後に一度再試行する。 */
+    private fun registerGuardedApp(
+        host: String,
         target: DexFeatureCache.AppTargetInfo,
-        onAsyncReady: (() -> Unit)? = null,
+        onAsyncReady: (() -> Unit)?,
+        register: (AppGuard) -> Boolean,
     ): Boolean {
-        val processName = target.processName ?: GALAXY_STORE_PACKAGE
-        val context = currentContext()
-        val guardFile = CrashGuard.appFile(
-            context = context,
+        val processName = target.processName ?: host
+        // 起動直後のシステム用コンテキストではホストの保存先や終了履歴を取得できない。
+        val application = currentApplication()
+        val file = CrashGuard.appFile(
+            context = application,
             deviceProtectedDataDir = target.deviceProtectedDataDir,
             dataDir = target.dataDir,
             processName = processName,
         )
-        val guardSig = CrashGuard.hostSignatureForApk(
+        val signature = CrashGuard.hostSignatureForApk(
             apkPath = target.apkPath,
             hostVersionCode = target.hostVersionCode,
             splitSourceDirs = target.splitSourceDirs.toTypedArray(),
         )
-        val resetEpoch = guardResetEpoch()
-        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) {
-            reportGuardStatusAsync(
-                host = GALAXY_STORE_PACKAGE,
-                processName = processName,
-                blocked = true,
-                strikes = CrashGuard.readCurrentStrikes(guardFile),
-                resetEpoch = resetEpoch,
-            )
-            return false
+        val epoch = guardResetEpoch()
+        val guard = AppGuard(application, processName, file, signature, epoch)
+        val pid = Process.myPid()
+        fun begin() = CrashGuard.beginAttemptDetailed(
+            file, signature, resetEpoch = epoch, nowMs = System.currentTimeMillis(), pid = pid,
+        )
+
+        val attempt = begin()
+        if (attempt.allowed && (attempt.previousPid <= 0 || attempt.previousPid == pid)) {
+            return register(guard)
         }
 
+        fun reconcile(context: Context?): Boolean {
+            // PID が再利用されていても前回の起動より古い履歴は採用しない。
+            val exit = CrashGuard.findPreviousExit(context, attempt.previousPid, processName)
+                ?.takeIf { it.timestamp >= attempt.previousAttemptAtMs }
+            val result = CrashGuard.reconcilePreviousExit(
+                file, signature, resetEpoch = epoch, currentPid = pid,
+                previousPid = attempt.previousPid,
+                previousHadPendingStrike = attempt.previousHadPendingStrike,
+                exitRecord = exit,
+            )
+            if (result.blocked || result.unblocked) {
+                reportGuardStatusAsync(
+                    host, processName, result.blocked, result.state.strikes, epoch, reportContext = context,
+                )
+            }
+            // 許可済みの試行は三回目でも登録する。再試行では終了履歴を再照合しない。
+            if (attempt.allowed) return true
+            if (!result.unblocked) return false
+            val retry = begin()
+            if (!retry.allowed) {
+                reportGuardStatusAsync(host, processName, true, retry.state.strikes, epoch, reportContext = context)
+            }
+            return retry.allowed
+        }
+
+        if (application != null) return reconcile(application) && register(guard)
+        val generation = reloadGeneration.get()
+        scheduleExitReconcile { context ->
+            if (generation != reloadGeneration.get()) return@scheduleExitReconcile
+            val allowed = reconcile(context)
+            if (!allowed || attempt.allowed) return@scheduleExitReconcile
+            if (register(guard.copy(context = context))) onAsyncReady?.invoke()
+        }
+        return attempt.allowed && register(guard)
+    }
+
+    /** 最初の attach 完了後に一度だけ処理し、登録処理が参照するクラスローダーを解放する。 */
+    private fun scheduleExitReconcile(action: (Context?) -> Unit) {
+        if (!attachHookRegistered.compareAndSet(false, true)) return
+        val pending = AtomicReference<((Context?) -> Unit)?>(action)
+        runCatching {
+            val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
+            hook(attach).setId("crash-guard-application-attach")
+                .setExceptionMode(ExceptionMode.PROTECTIVE)
+                .intercept { chain ->
+                    val result = chain.proceed()
+                    pending.getAndSet(null)?.invoke(chain.getArg(0) as? Context)
+                    result
+                }
+        }.onFailure {
+            Log.w(TAG, "CRASH_GUARD_ATTACH_FAILED", it)
+            pending.getAndSet(null)?.invoke(currentApplication())
+            return
+        }
+        // 初回確認とフック登録の間に起動が完了していた場合も一度だけ照合する。
+        currentApplication()?.let { pending.getAndSet(null)?.invoke(it) }
+    }
+
+    private fun registerGalaxyStore(
+        loader: ClassLoader,
+        target: DexFeatureCache.AppTargetInfo,
+        onAsyncReady: (() -> Unit)? = null,
+    ): Boolean = registerGuardedApp(GALAXY_STORE_PACKAGE, target, onAsyncReady) { guard ->
+        val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val cached = DexFeatureCache.readCachedAppFeature(
             feature = DexFeatureCache.FEATURE_GALAXY_STORE,
             target = target,
@@ -403,7 +482,7 @@ class HookEntry : XposedModule() {
                 Log.w(TAG, "Galaxy Store signature precheck symbol not found (cached)")
                 CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
                 reportGuardStatusAsync(GALAXY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
-                return false
+                return@registerGuardedApp false
             }
             val installed = installGalaxyStoreHook(loader, cached.bindings)
             if (installed) {
@@ -418,7 +497,7 @@ class HookEntry : XposedModule() {
                     processName = processName,
                 )
             }
-            return installed
+            return@registerGuardedApp installed
         }
 
         // キャッシュミス時はメインスレッドをブロックせずバックグラウンドで DexKit 解析を実行する
@@ -463,7 +542,7 @@ class HookEntry : XposedModule() {
                 }
             }
         }
-        return false
+        false
     }
 
     private fun installGalaxyStoreHook(loader: ClassLoader, bindings: Map<String, String>): Boolean {
@@ -492,32 +571,8 @@ class HookEntry : XposedModule() {
         loader: ClassLoader,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncReady: (() -> Unit)? = null,
-    ): Boolean {
-        val processName = target.processName ?: PLAY_STORE_PACKAGE
-        val context = currentContext()
-        val guardFile = CrashGuard.appFile(
-            context = context,
-            deviceProtectedDataDir = target.deviceProtectedDataDir,
-            dataDir = target.dataDir,
-            processName = processName,
-        )
-        val guardSig = CrashGuard.hostSignatureForApk(
-            apkPath = target.apkPath,
-            hostVersionCode = target.hostVersionCode,
-            splitSourceDirs = target.splitSourceDirs.toTypedArray(),
-        )
-        val resetEpoch = guardResetEpoch()
-        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) {
-            reportGuardStatusAsync(
-                host = PLAY_STORE_PACKAGE,
-                processName = processName,
-                blocked = true,
-                strikes = CrashGuard.readCurrentStrikes(guardFile),
-                resetEpoch = resetEpoch,
-            )
-            return false
-        }
-
+    ): Boolean = registerGuardedApp(PLAY_STORE_PACKAGE, target, onAsyncReady) { guard ->
+        val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val cached = DexFeatureCache.readCachedAppFeature(
             feature = DexFeatureCache.FEATURE_PLAY_STORE,
             target = target,
@@ -528,7 +583,7 @@ class HookEntry : XposedModule() {
                 Log.w(TAG, "Play Store certificate match symbol not found (cached)")
                 CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
                 reportGuardStatusAsync(PLAY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
-                return false
+                return@registerGuardedApp false
             }
             val installed = installPlayStoreHook(loader, cached.bindings)
             if (installed) {
@@ -543,7 +598,7 @@ class HookEntry : XposedModule() {
                     processName = processName,
                 )
             }
-            return installed
+            return@registerGuardedApp installed
         }
 
         // キャッシュミス時はバックグラウンドスレッドで DexKit 解析を実行しメインスレッドの ANR を防ぐ
@@ -587,7 +642,7 @@ class HookEntry : XposedModule() {
                 }
             }
         }
-        return false
+        false
     }
 
     private fun installPlayStoreHook(loader: ClassLoader, bindings: Map<String, String>): Boolean {
@@ -667,12 +722,13 @@ class HookEntry : XposedModule() {
         }.getOrNull()
     }
 
+    private fun currentApplication(): Application? = runCatching {
+        Class.forName("android.app.ActivityThread")
+            .getDeclaredMethod("currentApplication").invoke(null) as? Application
+    }.getOrNull()
+
     private fun currentContext(): Context? {
-        val app = runCatching {
-            Class.forName("android.app.ActivityThread")
-                .getDeclaredMethod("currentApplication").invoke(null) as? Application
-        }.getOrNull()
-        if (app != null) return app
+        currentApplication()?.let { return it }
         return runCatching {
             val threadClass = Class.forName("android.app.ActivityThread")
             val currentThread = threadClass.getDeclaredMethod("currentActivityThread").invoke(null)
@@ -690,28 +746,20 @@ class HookEntry : XposedModule() {
     }
 
     private fun currentApk(loader: ClassLoader): String? = runCatching {
-        val current = Class.forName("android.app.ActivityThread")
-            .getDeclaredMethod("currentApplication").invoke(null) as? Application
-        current?.applicationInfo?.sourceDir
+        currentApplication()?.applicationInfo?.sourceDir
     }.getOrNull() ?: Regex("zip file \"([^\"]+/base\\.apk)\"")
         .find(loader.toString())?.groupValues?.get(1)
 
     private fun currentDataDir(): String? = runCatching {
-        val current = Class.forName("android.app.ActivityThread")
-            .getDeclaredMethod("currentApplication").invoke(null) as? Application
-        current?.applicationInfo?.dataDir
+        currentApplication()?.applicationInfo?.dataDir
     }.getOrNull()
 
     private fun currentDeviceProtectedDataDir(): String? = runCatching {
-        val current = Class.forName("android.app.ActivityThread")
-            .getDeclaredMethod("currentApplication").invoke(null) as? Application
-        current?.applicationInfo?.deviceProtectedDataDir
+        currentApplication()?.applicationInfo?.deviceProtectedDataDir
     }.getOrNull()
 
     private fun currentSplitSourceDirs(): List<String> = runCatching {
-        val current = Class.forName("android.app.ActivityThread")
-            .getDeclaredMethod("currentApplication").invoke(null) as? Application
-        current?.applicationInfo?.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
+        currentApplication()?.applicationInfo?.splitSourceDirs?.filter { it.isNotBlank() }.orEmpty()
     }.getOrDefault(emptyList())
 
     private fun registerInstallerUi(
@@ -719,32 +767,8 @@ class HookEntry : XposedModule() {
         hostPackage: String,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncReady: (() -> Unit)? = null,
-    ): Boolean {
-        val processName = target.processName ?: hostPackage
-        val context = currentContext()
-        val guardFile = CrashGuard.appFile(
-            context = context,
-            deviceProtectedDataDir = target.deviceProtectedDataDir,
-            dataDir = target.dataDir,
-            processName = processName,
-        )
-        val guardSig = CrashGuard.hostSignatureForApk(
-            apkPath = target.apkPath,
-            hostVersionCode = target.hostVersionCode,
-            splitSourceDirs = target.splitSourceDirs.toTypedArray(),
-        )
-        val resetEpoch = guardResetEpoch()
-        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) {
-            reportGuardStatusAsync(
-                host = hostPackage,
-                processName = processName,
-                blocked = true,
-                strikes = CrashGuard.readCurrentStrikes(guardFile),
-                resetEpoch = resetEpoch,
-            )
-            return false
-        }
-
+    ): Boolean = registerGuardedApp(hostPackage, target, onAsyncReady) { guard ->
+        val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val missedScanners = LinkedHashMap<String, (DexKitBridge) -> Map<String, String>?>()
 
         val modern = runCatching {
@@ -915,7 +939,7 @@ class HookEntry : XposedModule() {
             CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
             reportGuardStatusAsync(hostPackage, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
         }
-        return syncReady
+        syncReady
     }
 
     private fun installModernErrorUiHook(loader: ClassLoader, fragment: Class<*>): Boolean {
@@ -1059,7 +1083,11 @@ class HookEntry : XposedModule() {
         val guardFile = CrashGuard.systemServerFile()
         val guardSig = CrashGuard.hostSignatureForSystemServer()
         val resetEpoch = guardResetEpoch()
-        if (!CrashGuard.beginAttempt(guardFile, guardSig, resetEpoch = resetEpoch)) {
+        val allowed = CrashGuard.beginAttempt(
+            guardFile, guardSig, resetEpoch = resetEpoch,
+            nowMs = System.currentTimeMillis(), pid = Process.myPid(),
+        )
+        if (!allowed) {
             reportGuardStatusAsync(
                 host = GuardStatusStore.HOST_SYSTEM_SERVER,
                 processName = GuardStatusStore.HOST_SYSTEM_SERVER,

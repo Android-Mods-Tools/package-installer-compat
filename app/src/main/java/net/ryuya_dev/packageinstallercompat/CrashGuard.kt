@@ -1,7 +1,11 @@
 package net.ryuya_dev.packageinstallercompat
 
+import android.app.ActivityManager
+import android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
+import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import android.os.Process
 import android.util.Log
 import java.io.File
 import java.io.FileInputStream
@@ -17,6 +21,7 @@ internal object CrashGuard {
     private const val SYSTEM_SERVER_FILE = "/data/system/packageinstallercompat_crash_guard.properties"
     internal const val GUARD_DIR_NAME = "packageinstallercompat_guard"
     internal const val MAX_STRIKES = 3
+    internal const val STRIKE_WINDOW_MS = 600_000L
 
     internal data class State(
         val moduleVersion: Int = 0,
@@ -24,50 +29,183 @@ internal object CrashGuard {
         val strikes: Int = 0,
         val disabled: Boolean = false,
         val resetEpoch: Long = 0L,
+        val lastPid: Int = 0,
+        val lastAttemptAtMs: Long = 0L,
+        val lastExitTimestamp: Long = 0L,
     )
+
+    internal data class ExitRecord(
+        val pid: Int,
+        val reason: Int,
+        val timestamp: Long,
+        val importance: Int = 0,
+    )
+
+    internal data class AttemptResult(
+        val allowed: Boolean,
+        val state: State,
+        val previousPid: Int,
+        val previousAttemptAtMs: Long,
+        val previousHadPendingStrike: Boolean,
+    )
+
+    internal data class ReconcileResult(
+        val state: State,
+        val changed: Boolean,
+        val unblocked: Boolean,
+        val blocked: Boolean,
+    )
+
+    internal fun isBenignExit(reason: Int?, importance: Int? = null): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_EXIT_SELF,
+        ApplicationExitInfo.REASON_LOW_MEMORY,
+        ApplicationExitInfo.REASON_USER_REQUESTED,
+        ApplicationExitInfo.REASON_USER_STOPPED,
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED,
+        ApplicationExitInfo.REASON_PERMISSION_CHANGE,
+        ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE,
+        ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+        ApplicationExitInfo.REASON_OTHER,
+        ApplicationExitInfo.REASON_FREEZER,
+        ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> true
+        ApplicationExitInfo.REASON_ANR -> importance != null && importance > IMPORTANCE_VISIBLE
+        else -> false
+    }
+
+    internal fun isCrashExit(reason: Int?, importance: Int? = null): Boolean = when (reason) {
+        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE -> true
+        ApplicationExitInfo.REASON_ANR -> importance == null || importance <= IMPORTANCE_VISIBLE
+        else -> false
+    }
+
+    private fun State.requiresReset(version: Int, signature: String, epoch: Long): Boolean =
+        moduleVersion != version || hostSignature != signature || (epoch > 0L && resetEpoch != epoch)
 
     internal fun evaluateBegin(
         current: State,
         moduleVersion: Int,
         hostSignature: String,
         resetEpoch: Long = 0L,
+        nowMs: Long = 0L,
+        pid: Int = 0,
+        windowMs: Long = STRIKE_WINDOW_MS,
     ): Pair<Boolean, State> {
-        val versionChanged = current.moduleVersion != moduleVersion ||
-            current.hostSignature != hostSignature
-        val epochReset = resetEpoch > 0L && current.resetEpoch != resetEpoch
-        val base = if (versionChanged || epochReset) {
-            State(
-                moduleVersion = moduleVersion,
-                hostSignature = hostSignature,
-                resetEpoch = resetEpoch,
-            )
+        val result = evaluateAttempt(current, moduleVersion, hostSignature, resetEpoch, nowMs, pid, windowMs)
+        return result.allowed to result.state
+    }
+
+    private fun evaluateAttempt(
+        current: State,
+        moduleVersion: Int,
+        hostSignature: String,
+        resetEpoch: Long,
+        nowMs: Long,
+        pid: Int,
+        windowMs: Long,
+    ): AttemptResult {
+        val base = if (current.requiresReset(moduleVersion, hostSignature, resetEpoch)) {
+            State(moduleVersion, hostSignature, resetEpoch = resetEpoch)
         } else {
             current
         }
+        fun State.attempt(allowed: Boolean, next: State) =
+            AttemptResult(allowed, next, lastPid, lastAttemptAtMs, strikes > 0)
+
+        // 停止中は前回の終了履歴を照合できるように、最終試行を上書きしない。
         if (base.disabled || base.strikes >= MAX_STRIKES) {
-            return false to base.copy(disabled = true)
+            return base.attempt(false, base.copy(disabled = true))
         }
-        val nextStrikes = base.strikes + 1
-        return true to base.copy(
-            moduleVersion = moduleVersion,
-            hostSignature = hostSignature,
+        if (pid > 0 && base.lastPid == pid) return base.attempt(true, base)
+
+        val expired = nowMs > 0L && base.lastAttemptAtMs > 0L &&
+            (nowMs < base.lastAttemptAtMs || nowMs - base.lastAttemptAtMs > windowMs)
+        val effectiveBase = if (expired) base.copy(strikes = 0) else base
+        val nextStrikes = effectiveBase.strikes + 1
+        val next = effectiveBase.copy(
             strikes = nextStrikes,
             disabled = nextStrikes >= MAX_STRIKES,
-            resetEpoch = if (resetEpoch > 0L) resetEpoch else base.resetEpoch,
+            lastPid = if (pid > 0) pid else effectiveBase.lastPid,
+            lastAttemptAtMs = if (nowMs > 0L) nowMs else effectiveBase.lastAttemptAtMs,
         )
+        return effectiveBase.attempt(true, next)
     }
 
     internal fun evaluateHealthy(
         moduleVersion: Int,
         hostSignature: String,
         resetEpoch: Long = 0L,
-    ): State = State(
+        current: State = State(),
+    ): State = current.copy(
         moduleVersion = moduleVersion,
         hostSignature = hostSignature,
         strikes = 0,
         disabled = false,
         resetEpoch = resetEpoch,
     )
+
+    internal fun evaluateReconcileExit(
+        current: State,
+        moduleVersion: Int,
+        hostSignature: String,
+        resetEpoch: Long = 0L,
+        currentPid: Int,
+        previousPid: Int,
+        previousHadPendingStrike: Boolean,
+        exitRecord: ExitRecord?,
+        nowMs: Long = 0L,
+        windowMs: Long = STRIKE_WINDOW_MS,
+    ): ReconcileResult {
+        fun result(next: State) = ReconcileResult(
+            state = next,
+            changed = next != current,
+            unblocked = current.disabled && !next.disabled,
+            blocked = next.disabled,
+        )
+        if (current.requiresReset(moduleVersion, hostSignature, resetEpoch)) {
+            val reset = State(
+                moduleVersion = moduleVersion,
+                hostSignature = hostSignature,
+                resetEpoch = resetEpoch,
+                lastExitTimestamp = current.lastExitTimestamp,
+            )
+            return result(reset)
+        }
+        if (exitRecord == null || exitRecord.timestamp <= current.lastExitTimestamp) return result(current)
+        if (previousPid > 0 && exitRecord.pid != previousPid) return result(current)
+
+        val recorded = current.copy(lastExitTimestamp = exitRecord.timestamp)
+        val nextStrikes = when {
+            isBenignExit(exitRecord.reason, exitRecord.importance) -> when {
+                // 今回の起動が拒否された場合は前回分だけを取り消す。
+                current.disabled && current.lastPid != currentPid &&
+                    (previousPid <= 0 || current.lastPid == previousPid) ->
+                    (current.strikes - 1).coerceAtLeast(0)
+                // 今回分は安定稼働が確認されるまで残す。
+                current.lastPid == currentPid && previousHadPendingStrike ->
+                    (current.strikes - 1).coerceAtLeast(1)
+                else -> return result(recorded)
+            }
+            // 安定稼働確認後に発生した実クラッシュも時間窓内なら一度だけ加算する。
+            isCrashExit(exitRecord.reason, exitRecord.importance) &&
+                !previousHadPendingStrike && !current.disabled &&
+                (nowMs <= 0L || (nowMs >= exitRecord.timestamp && nowMs - exitRecord.timestamp <= windowMs)) ->
+                current.strikes + 1
+            else -> return result(recorded)
+        }
+        return result(recorded.copy(strikes = nextStrikes, disabled = nextStrikes >= MAX_STRIKES))
+    }
+
+    fun findPreviousExit(context: Context?, previousPid: Int, processName: String? = null): ExitRecord? {
+        if (context == null || previousPid <= 0 || previousPid == Process.myPid()) return null
+        return runCatching {
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return null
+            val exits = manager.getHistoricalProcessExitReasons(context.packageName, previousPid, 8)
+                .filter { it.pid == previousPid }
+            val exit = exits.firstOrNull { processName == null || it.processName == processName }
+                ?: exits.firstOrNull() ?: return null
+            ExitRecord(exit.pid, exit.reason, exit.timestamp, exit.importance)
+        }.getOrNull()
+    }
 
     /** system_server 用の永続状態ファイルを返す。 */
     fun systemServerFile(): File = File(SYSTEM_SERVER_FILE)
@@ -157,19 +295,58 @@ internal object CrashGuard {
         hostSignature: String,
         moduleVersion: Int = BuildConfig.VERSION_CODE,
         resetEpoch: Long = 0L,
-    ): Boolean {
-        if (file == null) return true
+        nowMs: Long = System.currentTimeMillis(),
+        pid: Int = 0,
+    ): Boolean = beginAttemptDetailed(file, hostSignature, moduleVersion, resetEpoch, nowMs, pid).allowed
+
+    @Synchronized
+    fun beginAttemptDetailed(
+        file: File?,
+        hostSignature: String,
+        moduleVersion: Int = BuildConfig.VERSION_CODE,
+        resetEpoch: Long = 0L,
+        nowMs: Long = System.currentTimeMillis(),
+        pid: Int = 0,
+        windowMs: Long = STRIKE_WINDOW_MS,
+    ): AttemptResult {
+        fun evaluate(current: State) =
+            evaluateAttempt(current, moduleVersion, hostSignature, resetEpoch, nowMs, pid, windowMs)
+
+        if (file == null) return evaluate(State())
         return withFileLock(file) {
             val current = readState(file)
-            val (allowed, next) = evaluateBegin(current, moduleVersion, hostSignature, resetEpoch)
-            if (!allowed) {
+            val result = evaluate(current)
+            if (!result.allowed) {
                 logWarn(
                     "CRASH_GUARD_BLOCKED file=${file.name} module=$moduleVersion strikes=${current.strikes}",
                 )
-                return@withFileLock false
             }
-            writeState(file, next)
-            true
+            if (result.state != current) writeState(file, result.state)
+            result
+        }
+    }
+
+    @Synchronized
+    fun reconcilePreviousExit(
+        file: File?,
+        hostSignature: String,
+        moduleVersion: Int = BuildConfig.VERSION_CODE,
+        resetEpoch: Long = 0L,
+        currentPid: Int,
+        previousPid: Int,
+        previousHadPendingStrike: Boolean,
+        exitRecord: ExitRecord?,
+        nowMs: Long = System.currentTimeMillis(),
+        windowMs: Long = STRIKE_WINDOW_MS,
+    ): ReconcileResult {
+        if (file == null) return ReconcileResult(State(), changed = false, unblocked = false, blocked = false)
+        return withFileLock(file) {
+            val result = evaluateReconcileExit(
+                readState(file), moduleVersion, hostSignature, resetEpoch,
+                currentPid, previousPid, previousHadPendingStrike, exitRecord, nowMs, windowMs,
+            )
+            if (result.changed) writeState(file, result.state)
+            result
         }
     }
 
@@ -183,8 +360,9 @@ internal object CrashGuard {
     ) {
         if (file == null) return
         withFileLock(file) {
-            val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else readState(file).resetEpoch
-            writeState(file, evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch))
+            val current = readState(file)
+            val effectiveEpoch = if (resetEpoch > 0L) resetEpoch else current.resetEpoch
+            writeState(file, evaluateHealthy(moduleVersion, hostSignature, effectiveEpoch, current))
         }
     }
 
@@ -206,6 +384,9 @@ internal object CrashGuard {
                 strikes = props.getProperty("strikes", "0").toIntOrNull() ?: 0,
                 disabled = props.getProperty("disabled", "false").toBoolean(),
                 resetEpoch = props.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L,
+                lastPid = props.getProperty("lastPid", "0").toIntOrNull() ?: 0,
+                lastAttemptAtMs = props.getProperty("lastAttemptAtMs", "0").toLongOrNull() ?: 0L,
+                lastExitTimestamp = props.getProperty("lastExitTimestamp", "0").toLongOrNull() ?: 0L,
             )
         }.onFailure { error ->
             logWarn("CRASH_GUARD_READ_FAILED file=${file.absolutePath}", error)
@@ -229,6 +410,9 @@ internal object CrashGuard {
                 setProperty("strikes", state.strikes.toString())
                 setProperty("disabled", state.disabled.toString())
                 setProperty("resetEpoch", state.resetEpoch.toString())
+                setProperty("lastPid", state.lastPid.toString())
+                setProperty("lastAttemptAtMs", state.lastAttemptAtMs.toString())
+                setProperty("lastExitTimestamp", state.lastExitTimestamp.toString())
             }
             val temp = File(
                 file.parentFile,
