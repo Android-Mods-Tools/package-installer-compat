@@ -7,6 +7,8 @@ import android.content.Context
 import android.os.Build
 import android.os.Process
 import android.util.Log
+import dev.ryuya.xposedkit.CrashGuardPolicy
+import dev.ryuya.xposedkit.CrashGuardState
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -20,8 +22,8 @@ internal object CrashGuard {
     private const val TAG = "PackageInstallerCompat"
     private const val SYSTEM_SERVER_FILE = "/data/system/packageinstallercompat_crash_guard.properties"
     internal const val GUARD_DIR_NAME = "packageinstallercompat_guard"
-    internal const val MAX_STRIKES = 3
-    internal const val STRIKE_WINDOW_MS = 600_000L
+    internal const val MAX_STRIKES = CrashGuardPolicy.DEFAULT_MAX_STRIKES
+    internal const val STRIKE_WINDOW_MS = CrashGuardPolicy.DEFAULT_STRIKE_WINDOW_MS
 
     internal data class State(
         val moduleVersion: Int = 0,
@@ -103,45 +105,55 @@ internal object CrashGuard {
         pid: Int,
         windowMs: Long,
     ): AttemptResult {
-        val base = if (current.requiresReset(moduleVersion, hostSignature, resetEpoch)) {
-            State(moduleVersion, hostSignature, resetEpoch = resetEpoch)
-        } else {
-            current
-        }
-        fun State.attempt(allowed: Boolean, next: State) =
-            AttemptResult(allowed, next, lastPid, lastAttemptAtMs, strikes > 0)
+        // 毎回、直前の試行を窓の起点とする。どちらかの時刻が未記録なら経過時間をゼロとみなす。
+        val hasTimes = nowMs > 0L && current.lastAttemptAtMs > 0L
+        val (allowed, next) = CrashGuardPolicy.evaluateBegin(
+            current = CrashGuardState(
+                moduleVersion = current.moduleVersion,
+                scopeSignature = current.hostSignature,
+                strikes = current.strikes,
+                disabled = current.disabled,
+                resetEpoch = current.resetEpoch,
+                lastAttemptAtMs = current.lastAttemptAtMs,
+                windowStartAtMs = current.lastAttemptAtMs,
+            ),
+            moduleVersion = moduleVersion,
+            scopeSignature = hostSignature,
+            resetEpoch = resetEpoch,
+            nowMs = if (hasTimes) nowMs else current.lastAttemptAtMs,
+            strikeWindowMs = if (hasTimes) windowMs else 0L,
+        )
+
+        // リセット時は終了履歴と同一 PID 判定も新しい世代から始める。
+        val base = if (current.requiresReset(moduleVersion, hostSignature, resetEpoch)) State() else current
+        fun attempt(state: State, pending: Boolean = base.strikes > 0) =
+            AttemptResult(allowed, state, base.lastPid, base.lastAttemptAtMs, pending)
 
         // 停止中は前回の終了履歴を照合できるように、最終試行を上書きしない。
-        if (base.disabled || base.strikes >= MAX_STRIKES) {
-            return base.attempt(false, base.copy(disabled = true))
-        }
-        if (pid > 0 && base.lastPid == pid) return base.attempt(true, base)
+        if (!allowed) return attempt(next.withHistory(base))
+        if (pid > 0 && base.lastPid == pid) return attempt(base)
 
-        val expired = nowMs > 0L && base.lastAttemptAtMs > 0L &&
-            (nowMs < base.lastAttemptAtMs || nowMs - base.lastAttemptAtMs > windowMs)
-        val effectiveBase = if (expired) base.copy(strikes = 0) else base
-        val nextStrikes = effectiveBase.strikes + 1
-        val next = effectiveBase.copy(
-            strikes = nextStrikes,
-            disabled = nextStrikes >= MAX_STRIKES,
-            lastPid = if (pid > 0) pid else effectiveBase.lastPid,
-            lastAttemptAtMs = if (nowMs > 0L) nowMs else effectiveBase.lastAttemptAtMs,
-        )
-        return effectiveBase.attempt(true, next)
+        // 今回分を除いてもストライクが残る場合だけ、前回分を照合対象にする。
+        return attempt(next.withHistory(base, pid, nowMs), pending = next.strikes > 1)
     }
+
+    private fun CrashGuardState.withHistory(history: State, pid: Int = 0, nowMs: Long = 0L) = State(
+        moduleVersion = moduleVersion,
+        hostSignature = scopeSignature,
+        strikes = strikes,
+        disabled = disabled,
+        resetEpoch = resetEpoch,
+        lastPid = if (pid > 0) pid else history.lastPid,
+        lastAttemptAtMs = if (nowMs > 0L) nowMs else history.lastAttemptAtMs,
+        lastExitTimestamp = history.lastExitTimestamp,
+    )
 
     internal fun evaluateHealthy(
         moduleVersion: Int,
         hostSignature: String,
         resetEpoch: Long = 0L,
         current: State = State(),
-    ): State = current.copy(
-        moduleVersion = moduleVersion,
-        hostSignature = hostSignature,
-        strikes = 0,
-        disabled = false,
-        resetEpoch = resetEpoch,
-    )
+    ): State = CrashGuardPolicy.evaluateHealthy(moduleVersion, hostSignature, resetEpoch).withHistory(current)
 
     internal fun evaluateReconcileExit(
         current: State,
