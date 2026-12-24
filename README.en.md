@@ -6,7 +6,7 @@ A Vector module with in-app switches for installation compatibility. It applies 
 
 ## Installation and updates
 
-v0.2.30 supports only `arm64-v8a` devices running Android 15 (API 35) or later. It requires root and a Vector build supporting libxposed API 102.
+v0.2.33 supports only `arm64-v8a` devices running Android 15 (API 35) or later. It requires root and a Vector build supporting libxposed API 102.
 
 1. Install or update the module using the signed APK from [GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases) or through [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager).
 2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Reload the framework once during initial setup.

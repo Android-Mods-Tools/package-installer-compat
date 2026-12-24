@@ -6,7 +6,7 @@
 
 ## 導入と更新
 
-v0.2.30 は Android 15（API 35）以降の `arm64-v8a` 端末専用です。root 環境と libxposed API 102 対応の Vector が必要です。
+v0.2.33 は Android 15（API 35）以降の `arm64-v8a` 端末専用です。root 環境と libxposed API 102 対応の Vector が必要です。
 
 1. [GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases) の署名済み APK または [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager) からインストール・更新できます。
 2. Vector でこのモジュールを有効にし、「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Google Play ストア」を適用範囲に含めます。初回だけフレームワークを再読み込みしてください。
