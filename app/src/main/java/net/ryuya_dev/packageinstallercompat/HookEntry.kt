@@ -17,6 +17,7 @@ import android.util.Pair as AndroidPair
 import android.view.View
 import android.widget.TextView
 import dev.ryuya.xposedkit.AutoDeoptSession
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.HookTransaction
 import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.InlineDeoptimizer
@@ -31,19 +32,15 @@ import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
 import io.github.libxposed.api.XposedModuleInterface.SystemServerStartingParam
 import java.io.File
+import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
-import java.util.concurrent.LinkedBlockingQueue
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.ThreadPoolExecutor
-import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import net.ryuya_dev.packageinstallercompat.DexFeatureCache.ScanResult
 import org.luckypray.dexkit.DexKitBridge
 
 private val INSTALLER_PACKAGES = setOf("com.google.android.packageinstaller", "com.android.packageinstaller")
@@ -119,21 +116,26 @@ internal fun runAsyncRegistration(
     executor: Executor,
     onComplete: (() -> Unit)?,
     onSubmitFailure: (Throwable) -> Unit,
+    onExecutionFailure: (Throwable) -> Unit = { Log.w("PackageInstallerCompat", "DEXKIT_TASK_FAILED", it) },
+    onCompletionFailure: (Throwable) -> Unit = { Log.w("PackageInstallerCompat", "DEXKIT_COMPLETION_FAILED", it) },
     task: () -> Unit,
 ): RegistrationOutcome {
-    val submitted = runCatching {
+    val submitted = catchNonFatal {
         executor.execute {
             try {
-                task()
+                catchNonFatal(task).onFailure { error -> catchNonFatal { onExecutionFailure(error) } }
             } finally {
-                onComplete?.invoke()
+                catchNonFatal { onComplete?.invoke() }.onFailure { error ->
+                    catchNonFatal { onCompletionFailure(error) }
+                }
             }
         }
-    }.onFailure(onSubmitFailure).isSuccess
+    }.onFailure { error -> catchNonFatal { onSubmitFailure(error) } }.isSuccess
     return if (submitted) RegistrationOutcome.ASYNC_PENDING else RegistrationOutcome.COMPLETED
 }
 
 class HookEntry : XposedModule() {
+    @Volatile private var registrationLoader: ClassLoader? = null
     private var hostLoader: ClassLoader? = null
     private var installerLoader: ClassLoader? = null
     private var galaxyStoreLoader: ClassLoader? = null
@@ -164,43 +166,34 @@ class HookEntry : XposedModule() {
     @Volatile private var systemServerProcess = false
     @Volatile private var preferences: SharedPreferences? = null
     @Volatile private var systemDexPrefs: SharedPreferences? = null
-    @Volatile private var remoteFlags = RemoteFlags.MISSING
-    @Volatile private var remoteFlagsReadAt = 0L
+    private class TrackedSession(val session: AutoDeoptSession, val retirement: CancelHandle)
 
-    /** 遅延 markHealthy および状態通知を扱うバックグラウンドスケジューラ。 */
-    private val scheduler = ScheduledThreadPoolExecutor(1) { task ->
-        Thread(task, "PicCompat-Guard").apply { isDaemon = true }
-    }.apply {
-        setKeepAliveTime(30, TimeUnit.SECONDS)
-        allowCoreThreadTimeOut(true)
-        removeOnCancelPolicy = true
-    }
-
-    /** キャッシュミス時の DexKit 解析をメインスレッド外で実行する直列ワーカー。 */
-    private val dexWorker = ThreadPoolExecutor(
-        1,
-        1,
-        20,
-        TimeUnit.SECONDS,
-        LinkedBlockingQueue(),
-    ) { task ->
-        Thread(task, "PicCompat-Dex").apply { isDaemon = true }
-    }.apply { allowCoreThreadTimeOut(true) }
-
-    private val healthyTasks = ConcurrentHashMap<String, ScheduledFuture<*>>()
-    private val deoptSessions = ConcurrentHashMap<String, AutoDeoptSession>()
+    private val deoptSessions = ConcurrentHashMap<String, TrackedSession>()
     private val attachHookRegistered = AtomicBoolean(false)
-    private val reloadGeneration = AtomicInteger(0)
     private val hotReloadGate = HotReloadGate { Log.w(TAG, "HotReloadGate retire action failed", it) }
     private val pendingOldHooks = PendingOldHooks { Log.w(TAG, "Failed to unhook old hook handle", it) }
+    private val workers = RegistrationWorkers(hotReloadGate)
+    private val remoteFlags = RemoteFlagCache(
+        now = SystemClock::elapsedRealtime,
+        submit = { workers.schedule(0L, task = it) },
+        read = {
+            if (remoteSettings().getBoolean(Settings.SYNC_BLOCKED, false)) RemoteFlags.MISSING
+            else RemoteFlags.read(::openRemoteFile)
+        },
+        retired = { hotReloadGate.isRetired },
+    )
 
     init {
         hotReloadGate.track()
         hotReloadGate.addRetireAction {
-            cancelScheduledTasks()
+            deoptSessions.values.forEach { it.session.requestRetire() }
+            deoptSessions.clear()
             pendingOldHooks.unhookAll()
         }
     }
+
+    /** 解析はロック外で行い、結果の書き込みと登録だけを世代の切り替えと排他する。 */
+    private fun whileActive(action: () -> Unit) = hotReloadGate.runOrBypass({}, action)
 
     private fun configureProcess(param: ModuleLoadedParam) {
         systemServerProcess = param.isSystemServer
@@ -210,10 +203,12 @@ class HookEntry : XposedModule() {
     override fun onModuleLoaded(param: ModuleLoadedParam) = configureProcess(param)
 
     override fun onSystemServerStarting(param: SystemServerStartingParam) {
-        register(param.classLoader)
+        whileActive { register(param.classLoader) }
     }
 
-    override fun onPackageReady(param: PackageReadyParam) {
+    override fun onPackageReady(param: PackageReadyParam) = whileActive { handlePackageReady(param) }
+
+    private fun handlePackageReady(param: PackageReadyParam) {
         if (systemServerProcess || ProcessGuards.isIsolatedProcess()) return
         val processName = runCatching { Application.getProcessName() }.getOrNull()
             ?: if (param.isFirstPackage) param.packageName else return
@@ -227,18 +222,20 @@ class HookEntry : XposedModule() {
             playStoreAlreadyAttached = packageName == PLAY_STORE_PACKAGE && playStoreLoader === param.classLoader,
         ) ?: return
         val target = captureHostTarget(packageName, param.applicationInfo, processName)
+        registrationLoader = param.classLoader
         when (readyTarget) {
             PackageReadyTarget.INSTALLER -> registerInstallerUi(param.classLoader, packageName, target)
             PackageReadyTarget.GALAXY_STORE -> runCatching { registerGalaxyStore(param.classLoader, target) }
-                .onFailure { Log.w(TAG, "Galaxy Store signature precheck unsupported", it) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Galaxy Store signature precheck unsupported", it) }
             PackageReadyTarget.PLAY_STORE -> runCatching { registerPlayStore(param.classLoader, target) }
-                .onFailure { Log.w(TAG, "Play Store certificate match unsupported", it) }
+                .onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Play Store certificate match unsupported", it) }
         }
     }
 
     override fun onHotReloading(param: HotReloadingParam): Boolean {
-        val loader = hostLoader ?: installerLoader ?: galaxyStoreLoader ?: playStoreLoader ?: return false
-        return hotReloadGate.tryRetire {
+        val loader = hostLoader ?: installerLoader ?: galaxyStoreLoader ?: playStoreLoader ?: registrationLoader
+            ?: return false
+        fun save() {
             param.setSavedInstanceState(
                 arrayListOf<Any?>(
                     loader,
@@ -251,14 +248,17 @@ class HookEntry : XposedModule() {
                 ),
             )
         }
+        // 必須処理の再試行時はゲートが保存処理を呼ばないため、今回の引き継ぎ先にも渡す。
+        if (hotReloadGate.isRetired) save()
+        return hotReloadGate.tryRetire { save() }
     }
 
-    override fun onHotReloaded(param: HotReloadedParam) {
+    override fun onHotReloaded(param: HotReloadedParam) = whileActive {
         completeHotReload(
             pendingOldHooks = pendingOldHooks,
             oldHandles = param.oldHookHandles,
             onFinalized = {
-                Log.i(
+                if (BuildConfig.DEBUG) Log.i(
                     TAG,
                     "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}",
                 )
@@ -294,6 +294,7 @@ class HookEntry : XposedModule() {
             hostVersionCode = savedVersionCode
             hostSplitSourceDirs = savedSplits
 
+            registrationLoader = loader
             val target = DexFeatureCache.AppTargetInfo(
                 apkPath = savedApk,
                 deviceProtectedDataDir = savedDeDataDir,
@@ -308,13 +309,13 @@ class HookEntry : XposedModule() {
                 isOwnPackageProcess(GALAXY_STORE_PACKAGE, param.processName) -> runCatching {
                     registerGalaxyStore(loader, target, onAsyncComplete)
                 }.getOrElse {
-                    Log.w(TAG, "Galaxy Store signature precheck unsupported after hot reload", it)
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Galaxy Store signature precheck unsupported after hot reload", it)
                     RegistrationOutcome.COMPLETED
                 }
                 isOwnPackageProcess(PLAY_STORE_PACKAGE, param.processName) -> runCatching {
                     registerPlayStore(loader, target, onAsyncComplete)
                 }.getOrElse {
-                    Log.w(TAG, "Play Store certificate match unsupported after hot reload", it)
+                    if (BuildConfig.DEBUG) Log.w(TAG, "Play Store certificate match unsupported after hot reload", it)
                     RegistrationOutcome.COMPLETED
                 }
                 else -> RegistrationOutcome.COMPLETED
@@ -348,16 +349,15 @@ class HookEntry : XposedModule() {
         )
     }
 
-    /** 遅延 markHealthy タスクをキャンセルし、世代を進めて旧ホットリロードの非同期処理を無効化する。 */
-    private fun cancelScheduledTasks() {
-        synchronized(deoptSessions) {
-            reloadGeneration.incrementAndGet()
-            deoptSessions.values.forEach { it.retire() }
-            deoptSessions.clear()
-        }
-        val keys = healthyTasks.keys.toList()
-        for (key in keys) {
-            healthyTasks.remove(key)?.cancel(false)
+    private fun markHealthy(
+        file: File?,
+        signature: String,
+        epoch: Long,
+        host: String,
+        processName: String,
+    ) = whileActive {
+        if (CrashGuard.markHealthy(file, signature, resetEpoch = epoch)) {
+            reportGuardStatusAsync(host, processName, blocked = false, strikes = 0, resetEpoch = epoch)
         }
     }
 
@@ -375,20 +375,9 @@ class HookEntry : XposedModule() {
         processName: String,
     ) {
         if (guardFile == null) return
-        val expectedGen = reloadGeneration.get()
-        healthyTasks.remove(scopeKey)?.cancel(false)
-        val future = scheduler.schedule({
-            if (reloadGeneration.get() != expectedGen) return@schedule
-            CrashGuard.markHealthy(guardFile, guardSignature, resetEpoch = resetEpoch)
-            reportGuardStatus(
-                host = host,
-                processName = processName,
-                blocked = false,
-                strikes = 0,
-                resetEpoch = resetEpoch,
-            )
-        }, delayMs, TimeUnit.MILLISECONDS)
-        healthyTasks[scopeKey] = future
+        workers.schedule(delayMs, "healthy:$scopeKey") {
+            markHealthy(guardFile, guardSignature, resetEpoch, host, processName)
+        }
     }
 
     /** ホストプロセスのクラッシュ保護状態（ブロック発動中 / 正常）をバックグラウンドでモジュール UI へ通知する。 */
@@ -401,11 +390,9 @@ class HookEntry : XposedModule() {
         delayMs: Long = 0L,
         reportContext: Context? = null,
     ) {
-        val expectedGen = reloadGeneration.get()
-        scheduler.schedule({
-            if (reloadGeneration.get() != expectedGen) return@schedule
+        workers.schedule(delayMs) {
             reportGuardStatus(host, processName, blocked, strikes, resetEpoch, reportContext)
-        }, delayMs, TimeUnit.MILLISECONDS)
+        }
     }
 
     private fun reportGuardStatus(
@@ -431,7 +418,12 @@ class HookEntry : XposedModule() {
                     putInt(GuardStatusProvider.KEY_MODULE_VERSION, BuildConfig.VERSION_CODE)
                     putLong(GuardStatusProvider.KEY_RESET_EPOCH, resetEpoch)
                 }
-                client.call(GuardStatusProvider.METHOD_REPORT, host, extras)
+                val reply = hotReloadGate.runOrBypass({ return@runCatching }) {
+                    client.call(GuardStatusProvider.METHOD_REPORT, host, extras)
+                }
+                if (reply?.getBoolean(GuardStatusProvider.KEY_SAVED) != true) {
+                    Log.w(TAG, "GUARD_STATUS_SAVE_FAILED host=$host")
+                }
             } finally {
                 client.close()
             }
@@ -440,26 +432,16 @@ class HookEntry : XposedModule() {
         }
     }
 
-    private fun remoteFlag(bit: Int): Boolean? {
-        if (Process.myUid() != Process.SYSTEM_UID) return null
-        val now = SystemClock.elapsedRealtime()
-        if (now - remoteFlagsReadAt >= 250L || remoteFlagsReadAt == 0L) {
-            synchronized(this) {
-                if (now - remoteFlagsReadAt >= 250L || remoteFlagsReadAt == 0L) {
-                    remoteFlags = runCatching { RemoteFlags.read(::openRemoteFile) }
-                        .getOrDefault(RemoteFlags.MISSING)
-                    remoteFlagsReadAt = now
-                }
-            }
-        }
-        return remoteFlags.takeIf { it != RemoteFlags.MISSING }?.let { it and bit != 0 }
-    }
+    private fun remoteSettings(): SharedPreferences =
+        preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
 
-    private fun preference(key: String, default: Boolean, bit: Int): Boolean =
-        remoteFlag(bit) ?: runCatching {
-            val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-            settings.getBoolean(key, default)
+    private fun preference(key: String, default: Boolean, bit: Int): Boolean {
+        if (systemServerProcess) return remoteFlags.enabled(bit)
+        return catchNonFatal {
+            val settings = remoteSettings()
+            !settings.getBoolean(Settings.SYNC_BLOCKED, false) && settings.getBoolean(key, default)
         }.getOrDefault(default)
+    }
 
     private fun allowsLowTargetSdk(): Boolean =
         preference(Settings.ALLOW_LOW_TARGET_SDK, false, RemoteFlags.LOW_TARGET)
@@ -477,10 +459,9 @@ class HookEntry : XposedModule() {
         preference(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false, RemoteFlags.SKIP_VERIFICATION)
 
     /** GUI から保存されたクラッシュ保護解除エポックを取得する。 */
-    private fun guardResetEpoch(): Long = runCatching {
-        val settings = preferences ?: getRemotePreferences(Settings.GROUP).also { preferences = it }
-        settings.getLong(Settings.GUARD_RESET_EPOCH, 0L)
-    }.getOrDefault(0L)
+    private fun guardResetEpoch(): Long? = catchNonFatal {
+        remoteSettings().getLong(Settings.GUARD_RESET_EPOCH, 0L)
+    }.getOrNull()
 
     private data class AppGuard(
         val context: Context?,
@@ -489,6 +470,7 @@ class HookEntry : XposedModule() {
         val signature: String,
         val resetEpoch: Long,
         val onAsyncComplete: (() -> Unit)?,
+        val registration: DexFeatureCache.Registration,
     )
 
     /** 起動時に許可された場合は従来どおり登録し、拒否された場合だけ照合後に一度再試行する。 */
@@ -507,20 +489,27 @@ class HookEntry : XposedModule() {
             dataDir = target.dataDir,
             processName = processName,
         )
-        val signature = CrashGuard.hostSignatureForApk(
-            apkPath = target.apkPath,
-            hostVersionCode = target.hostVersionCode,
-            splitSourceDirs = target.splitSourceDirs.toTypedArray(),
-        )
-        val epoch = guardResetEpoch()
-        val guard = AppGuard(application, processName, file, signature, epoch, onAsyncComplete)
+        val signature = target.snapshot.signature
+        val requestedEpoch = guardResetEpoch()
         val pid = Process.myPid()
-        fun begin() = CrashGuard.beginAttemptDetailed(
-            file, signature, resetEpoch = epoch, nowMs = System.currentTimeMillis(), pid = pid,
-        )
+        fun begin() = CrashGuard.beginAttemptDetailed(file, signature, resetEpoch = requestedEpoch, pid = pid)
 
         val attempt = begin()
-        if (attempt.allowed && (attempt.previousPid <= 0 || attempt.previousPid == pid)) {
+        fun report(result: CrashGuard.AttemptResult, context: Context?) {
+            reportGuardStatusAsync(
+                host, processName, result.blocked, result.state.strikes, result.state.resetEpoch, reportContext = context,
+            )
+        }
+        if (!attempt.persisted) {
+            report(attempt, application)
+            return RegistrationOutcome.COMPLETED
+        }
+        val epoch = attempt.state.resetEpoch
+        val guard = AppGuard(
+            application, processName, file, signature, epoch, onAsyncComplete,
+            DexFeatureCache.Registration(target, application),
+        )
+        if (attempt.allowed && (attempt.previousPid <= 0 || attempt.sameProcess)) {
             return register(guard)
         }
 
@@ -532,33 +521,32 @@ class HookEntry : XposedModule() {
                 file, signature, resetEpoch = epoch, currentPid = pid,
                 previousPid = attempt.previousPid,
                 previousHadPendingStrike = attempt.previousHadPendingStrike,
-                exitRecord = exit,
+                exitRecord = exit, attemptAllowed = attempt.allowed,
             )
-            if (result.blocked || result.unblocked) {
-                reportGuardStatusAsync(
-                    host, processName, result.blocked, result.state.strikes, epoch, reportContext = context,
-                )
+            if (!result.persisted) {
+                report(attempt.copy(allowed = false), context)
+                return false
             }
-            // 許可済みの試行は三回目でも登録する。再試行では終了履歴を再照合しない。
-            if (attempt.allowed) return true
-            if (!result.unblocked) return false
-            val retry = begin()
-            if (!retry.allowed) {
-                reportGuardStatusAsync(host, processName, true, retry.state.strikes, epoch, reportContext = context)
+            if (!attempt.allowed && result.unblocked) {
+                val retry = begin()
+                report(retry, context)
+                return retry.allowed
             }
-            return retry.allowed
+            if (!attempt.allowed || attempt.state.disabled || result.state.disabled) {
+                report(attempt.copy(state = result.state), context)
+            }
+            return attempt.allowed
         }
 
         if (application != null) {
             return if (reconcile(application)) register(guard) else RegistrationOutcome.COMPLETED
         }
-        val generation = reloadGeneration.get()
         scheduleExitReconcile { context ->
-            if (generation != reloadGeneration.get()) return@scheduleExitReconcile
             val allowed = reconcile(context)
             if (!allowed || attempt.allowed) return@scheduleExitReconcile
             // ブロック時点で旧フックの解除を確定するため、再試行はその完了通知を引き継がない。
-            register(guard.copy(context = context, onAsyncComplete = null))
+            val outcome = register(guard.copy(context = context, onAsyncComplete = null))
+            if (BuildConfig.DEBUG) Log.i(TAG, "CRASH_GUARD_RETRY host=$host outcome=$outcome")
         }
         return if (attempt.allowed) register(guard) else RegistrationOutcome.COMPLETED
     }
@@ -567,6 +555,7 @@ class HookEntry : XposedModule() {
     private fun scheduleExitReconcile(action: (Context?) -> Unit) {
         if (!attachHookRegistered.compareAndSet(false, true)) return
         val pending = AtomicReference<((Context?) -> Unit)?>(action)
+        hotReloadGate.addRetireAction { pending.set(null) }
         runCatching {
             val attach = Application::class.java.getDeclaredMethod("attach", Context::class.java)
             hook(attach).setId("crash-guard-application-attach")
@@ -593,19 +582,9 @@ class HookEntry : XposedModule() {
         onAsyncComplete: (() -> Unit)? = null,
     ): RegistrationOutcome = registerGuardedApp(GALAXY_STORE_PACKAGE, target, onAsyncComplete) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
-        val cached = DexFeatureCache.readCachedAppFeature(
-            feature = DexFeatureCache.FEATURE_GALAXY_STORE,
-            target = target,
-            context = context,
-        )
-        if (cached != null) {
-            if (!cached.ready) {
-                Log.w(TAG, "Galaxy Store signature precheck symbol not found (cached)")
-                CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-                reportGuardStatusAsync(GALAXY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
-                return@registerGuardedApp RegistrationOutcome.COMPLETED
-            }
-            val installed = installGalaxyStoreHook(loader, cached.bindings, context)
+        val feature = DexFeatureCache.FEATURE_GALAXY_STORE
+        fun install(bindings: Map<String, String>) {
+            val installed = installGalaxyStoreHook(loader, bindings, context)
             if (installed) {
                 galaxyStoreLoader = loader
                 scheduleHealthy(
@@ -618,51 +597,29 @@ class HookEntry : XposedModule() {
                     processName = processName,
                 )
             }
-            return@registerGuardedApp RegistrationOutcome.COMPLETED
         }
 
-        // キャッシュミス時はメインスレッドをブロックせずバックグラウンドで DexKit 解析を実行する
-        val expectedGen = reloadGeneration.get()
+        val cached = guard.registration.read(feature)
+        if (cached != null) {
+            if (cached.ready) install(cached.bindings)
+            else markHealthy(guardFile, guardSig, resetEpoch, GALAXY_STORE_PACKAGE, processName)
+            return@registerGuardedApp RegistrationOutcome.COMPLETED
+        }
         runAsyncRegistration(
-            executor = dexWorker,
+            executor = workers,
             onComplete = guard.onAsyncComplete,
-            onSubmitFailure = { Log.w(TAG, "Failed to submit Galaxy Store DexKit scan", it) },
+            onSubmitFailure = { Log.w(TAG, "DEXKIT_SUBMIT_FAILED feature=$feature", it) },
         ) {
-            if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-            val bindings = DexFeatureCache.resolveAppFeature(
-                feature = DexFeatureCache.FEATURE_GALAXY_STORE,
-                target = target,
-                context = currentContext(),
-                scanner = DexFeatureCache::scanGalaxyStorePrecheck,
-            )
-            if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-            if (bindings != null) {
-                val installed = runCatching { installGalaxyStoreHook(loader, bindings, context) }
-                    .onFailure { Log.w(TAG, "Galaxy Store signature precheck hook failed", it) }
-                    .getOrDefault(false)
-                if (installed) {
-                    galaxyStoreLoader = loader
-                    scheduleHealthy(
-                        scopeKey = "galaxy_store",
-                        delayMs = APP_HEALTHY_DELAY_MS,
-                        guardFile = guardFile,
-                        guardSignature = guardSig,
-                        resetEpoch = resetEpoch,
-                        host = GALAXY_STORE_PACKAGE,
-                        processName = processName,
-                    )
-                }
-            } else {
-                // 正常にスキャン完了して対象シンボルが存在しない場合のみストライクを解消する
-                val postCache = DexFeatureCache.readCachedAppFeature(
-                    DexFeatureCache.FEATURE_GALAXY_STORE,
-                    target,
-                    currentContext(),
-                )
-                if (postCache != null && !postCache.ready) {
-                    Log.w(TAG, "Galaxy Store signature precheck symbol not found")
-                    CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-                    reportGuardStatus(GALAXY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
+            if (hotReloadGate.isRetired) return@runAsyncRegistration
+            val result = DexFeatureCache.resolveAppFeaturesBatch(
+                mapOf(feature to DexFeatureCache::scanGalaxyStorePrecheck),
+                guard.registration, currentContext(), ::whileActive,
+            )[feature]
+            whileActive {
+                when (result) {
+                    is ScanResult.Found -> install(result.bindings)
+                    ScanResult.Missing -> markHealthy(guardFile, guardSig, resetEpoch, GALAXY_STORE_PACKAGE, processName)
+                    else -> Unit
                 }
             }
         }
@@ -688,12 +645,12 @@ class HookEntry : XposedModule() {
                         .getOrNull()?.takeIf { it.isNotBlank() } ?: return@invoke chain.proceed()
                     val delivered = runCatching { callback.invoke(chain.getArg(1), true) }.isSuccess
                     if (!delivered) return@invoke chain.proceed()
-                    Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_ALLOWED package=$requested")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_ALLOWED package=$requested")
                     null
                 }
             }
         installAppDeopt("galaxy_store", loader, listOf(candidate), context)
-        Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_READY ${candidate.declaringClass.name}.${candidate.name}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "GALAXY_STORE_SIGNATURE_PRECHECK_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
 
@@ -703,19 +660,9 @@ class HookEntry : XposedModule() {
         onAsyncComplete: (() -> Unit)? = null,
     ): RegistrationOutcome = registerGuardedApp(PLAY_STORE_PACKAGE, target, onAsyncComplete) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
-        val cached = DexFeatureCache.readCachedAppFeature(
-            feature = DexFeatureCache.FEATURE_PLAY_STORE,
-            target = target,
-            context = context,
-        )
-        if (cached != null) {
-            if (!cached.ready) {
-                Log.w(TAG, "Play Store certificate match symbol not found (cached)")
-                CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-                reportGuardStatusAsync(PLAY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
-                return@registerGuardedApp RegistrationOutcome.COMPLETED
-            }
-            val installed = installPlayStoreHook(loader, cached.bindings, context)
+        val feature = DexFeatureCache.FEATURE_PLAY_STORE
+        fun install(bindings: Map<String, String>) {
+            val installed = installPlayStoreHook(loader, bindings, context)
             if (installed) {
                 playStoreLoader = loader
                 scheduleHealthy(
@@ -728,50 +675,29 @@ class HookEntry : XposedModule() {
                     processName = processName,
                 )
             }
-            return@registerGuardedApp RegistrationOutcome.COMPLETED
         }
 
-        // キャッシュミス時はバックグラウンドスレッドで DexKit 解析を実行しメインスレッドの ANR を防ぐ
-        val expectedGen = reloadGeneration.get()
+        val cached = guard.registration.read(feature)
+        if (cached != null) {
+            if (cached.ready) install(cached.bindings)
+            else markHealthy(guardFile, guardSig, resetEpoch, PLAY_STORE_PACKAGE, processName)
+            return@registerGuardedApp RegistrationOutcome.COMPLETED
+        }
         runAsyncRegistration(
-            executor = dexWorker,
+            executor = workers,
             onComplete = guard.onAsyncComplete,
-            onSubmitFailure = { Log.w(TAG, "Failed to submit Play Store DexKit scan", it) },
+            onSubmitFailure = { Log.w(TAG, "DEXKIT_SUBMIT_FAILED feature=$feature", it) },
         ) {
-            if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-            val bindings = DexFeatureCache.resolveAppFeature(
-                feature = DexFeatureCache.FEATURE_PLAY_STORE,
-                target = target,
-                context = currentContext(),
-                scanner = DexFeatureCache::scanPlayStoreCertMatch,
-            )
-            if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-            if (bindings != null) {
-                val installed = runCatching { installPlayStoreHook(loader, bindings, context) }
-                    .onFailure { Log.w(TAG, "Play Store certificate match hook failed", it) }
-                    .getOrDefault(false)
-                if (installed) {
-                    playStoreLoader = loader
-                    scheduleHealthy(
-                        scopeKey = "play_store",
-                        delayMs = APP_HEALTHY_DELAY_MS,
-                        guardFile = guardFile,
-                        guardSignature = guardSig,
-                        resetEpoch = resetEpoch,
-                        host = PLAY_STORE_PACKAGE,
-                        processName = processName,
-                    )
-                }
-            } else {
-                val postCache = DexFeatureCache.readCachedAppFeature(
-                    DexFeatureCache.FEATURE_PLAY_STORE,
-                    target,
-                    currentContext(),
-                )
-                if (postCache != null && !postCache.ready) {
-                    Log.w(TAG, "Play Store certificate match symbol not found")
-                    CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-                    reportGuardStatus(PLAY_STORE_PACKAGE, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
+            if (hotReloadGate.isRetired) return@runAsyncRegistration
+            val result = DexFeatureCache.resolveAppFeaturesBatch(
+                mapOf(feature to DexFeatureCache::scanPlayStoreCertMatch),
+                guard.registration, currentContext(), ::whileActive,
+            )[feature]
+            whileActive {
+                when (result) {
+                    is ScanResult.Found -> install(result.bindings)
+                    ScanResult.Missing -> markHealthy(guardFile, guardSig, resetEpoch, PLAY_STORE_PACKAGE, processName)
+                    else -> Unit
                 }
             }
         }
@@ -795,13 +721,13 @@ class HookEntry : XposedModule() {
                         packageName.get(chain.thisObject) as? String
                     }.getOrNull()?.takeIf { it.isNotBlank() } else null
                     if (requested != null) {
-                        Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$requested")
+                        if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$requested")
                         true
                     } else result
                 }
             }
         installAppDeopt("play_store", loader, listOf(candidate), context)
-        Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
         return true
     }
 
@@ -874,7 +800,6 @@ class HookEntry : XposedModule() {
         context: Context?,
     ) {
         if (methods.isEmpty()) return
-        val expectedGen = reloadGeneration.get()
         val session = AutoDeoptSession(
             module = this,
             loader = loader,
@@ -882,16 +807,15 @@ class HookEntry : XposedModule() {
             moduleVersion = BuildConfig.VERSION_CODE,
             feature = feature,
             logTag = TAG,
+            onDiagnostic = { tag, message -> if (BuildConfig.DEBUG) Log.i(tag, message) },
+            onError = { message, error -> if (BuildConfig.DEBUG) Log.w(TAG, message, error) },
         )
         session.recordAll(methods)
         session.deoptimizeClassesSync(*methods.map { it.declaringClass }.distinct().toTypedArray())
-        synchronized(deoptSessions) {
-            if (reloadGeneration.get() != expectedGen) {
-                session.retire()
-                return
-            }
-            deoptSessions.put(feature, session)?.retire()
-        }
+        // 置換されたセッションも終了が確認できるまではゲートの確認対象に残す。
+        val retirement = hotReloadGate.addRequiredRetireAction(session.asRetireHandle())
+        val previous = deoptSessions.put(feature, TrackedSession(session, retirement))
+        if (previous != null && previous.session.awaitRetire(0L)) previous.retirement.cancel()
 
         val appContext = context ?: currentApplication()
         if (appContext != null) {
@@ -901,18 +825,17 @@ class HookEntry : XposedModule() {
 
         // 起動直後はアプリの生成を待つ。待機中も同じスケジューラで保護状態を通知できるようにする。
         fun waitForApplication(remaining: Int) {
-            if (reloadGeneration.get() != expectedGen || deoptSessions[feature] !== session) return
-            scheduler.schedule({
-                if (reloadGeneration.get() != expectedGen || deoptSessions[feature] !== session) return@schedule
+            workers.schedule(250L, "attach:$feature") {
+                if (deoptSessions[feature]?.session !== session) return@schedule
                 val app = currentApplication()
                 if (app != null) {
-                    session.scheduleCallGraph(app)
+                    whileActive { session.scheduleCallGraph(app) }
                 } else if (remaining > 1) {
                     waitForApplication(remaining - 1)
                 }
-            }, 250L, TimeUnit.MILLISECONDS)
+            }
         }
-        scheduler.execute { waitForApplication(20) }
+        waitForApplication(20)
     }
 
     private fun currentContext(): Context? {
@@ -957,185 +880,101 @@ class HookEntry : XposedModule() {
         onAsyncComplete: (() -> Unit)? = null,
     ): RegistrationOutcome = registerGuardedApp(hostPackage, target, onAsyncComplete) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
-        val missedScanners = LinkedHashMap<String, (DexKitBridge) -> Map<String, String>?>()
+        val scanners = mapOf(
+            DexFeatureCache.FEATURE_INSTALLER_MODERN to DexFeatureCache::scanInstallerModernUi,
+            DexFeatureCache.FEATURE_INSTALLER_DIALOG to DexFeatureCache::scanInstallerDialogUi,
+            DexFeatureCache.FEATURE_INSTALLER_LEGACY to DexFeatureCache::scanInstallerLegacyUi,
+        )
+        val results = mutableMapOf<String, ScanResult>()
+        val syncMethods = mutableListOf<Method>()
+        val missed = linkedMapOf<String, (DexKitBridge) -> Map<String, String>?>()
 
-        val modern = runCatching {
-            val direct = runCatching {
-                loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallationFragment")
-            }.getOrNull()
-            if (direct != null) {
-                installModernErrorUiHook(loader, direct)
-            } else {
-                val cached = DexFeatureCache.readCachedAppFeature(
-                    DexFeatureCache.FEATURE_INSTALLER_MODERN,
-                    target,
-                    context,
-                )
-                when {
-                    cached == null -> {
-                        missedScanners[DexFeatureCache.FEATURE_INSTALLER_MODERN] =
-                            DexFeatureCache::scanInstallerModernUi
-                        null
-                    }
-                    cached.ready -> {
-                        val clsName = cached.bindings["fragmentClass"] ?: return@runCatching null
-                        installModernErrorUiHook(loader, loader.loadClass(clsName))
-                    }
-                    else -> null
-                }
-            }
-        }.getOrElse {
-            Log.w(TAG, "Modern installer error layout unsupported", it)
-            null
-        }
-
-        val dialog = runCatching {
-            val direct = runCatching {
-                loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallFailedFragment") to
-                    loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
-            }.getOrNull()
-            if (direct != null) {
-                installDialogErrorUiHook(direct.first, direct.second)
-            } else {
-                val cached = DexFeatureCache.readCachedAppFeature(
-                    DexFeatureCache.FEATURE_INSTALLER_DIALOG,
-                    target,
-                    context,
-                )
-                when {
-                    cached == null -> {
-                        missedScanners[DexFeatureCache.FEATURE_INSTALLER_DIALOG] =
-                            DexFeatureCache::scanInstallerDialogUi
-                        null
-                    }
-                    cached.ready -> {
-                        val fragClass = loader.loadClass(cached.bindings["fragmentClass"] ?: return@runCatching null)
-                        val failedClass = loader.loadClass(cached.bindings["failedClass"] ?: return@runCatching null)
-                        installDialogErrorUiHook(fragClass, failedClass)
-                    }
-                    else -> null
-                }
-            }
-        }.getOrElse {
-            Log.w(TAG, "Dialog installer error layout unsupported", it)
-            null
-        }
-
-        val legacy = runCatching {
-            val direct = runCatching {
-                loader.loadClass("com.android.packageinstaller.InstallFailed")
-            }.getOrNull()
-            if (direct != null) {
-                installLegacyErrorUiHook(direct)
-            } else {
-                val cached = DexFeatureCache.readCachedAppFeature(
-                    DexFeatureCache.FEATURE_INSTALLER_LEGACY,
-                    target,
-                    context,
-                )
-                when {
-                    cached == null -> {
-                        missedScanners[DexFeatureCache.FEATURE_INSTALLER_LEGACY] =
-                            DexFeatureCache::scanInstallerLegacyUi
-                        null
-                    }
-                    cached.ready -> {
-                        val activityClass = loader.loadClass(cached.bindings["activityClass"] ?: return@runCatching null)
-                        installLegacyErrorUiHook(activityClass)
-                    }
-                    else -> null
-                }
-            }
-        }.getOrElse {
-            Log.w(TAG, "Legacy installer error layout unsupported", it)
-            null
-        }
-
-        val syncMethods = listOfNotNull(modern, dialog, legacy)
-        val syncReady = syncMethods.isNotEmpty()
-        if (syncReady) {
-            installAppDeopt("installer_ui", loader, syncMethods, context)
-            installerLoader = loader
-            scheduleHealthy(
-                scopeKey = "installer",
-                delayMs = APP_HEALTHY_DELAY_MS,
-                guardFile = guardFile,
-                guardSignature = guardSig,
-                resetEpoch = resetEpoch,
-                host = hostPackage,
-                processName = processName,
+        fun install(feature: String, names: Map<String, String>): Method = when (feature) {
+            DexFeatureCache.FEATURE_INSTALLER_MODERN ->
+                installModernErrorUiHook(loader, loader.loadClass(names.getValue("fragmentClass")))
+            DexFeatureCache.FEATURE_INSTALLER_DIALOG -> installDialogErrorUiHook(
+                loader.loadClass(names.getValue("fragmentClass")), loader.loadClass(names.getValue("failedClass")),
             )
+            else -> installLegacyErrorUiHook(loader.loadClass(names.getValue("activityClass")))
         }
 
-        if (missedScanners.isNotEmpty()) {
-            // キャッシュミス分は 1 つの DexKitBridge でまとめてバックグラウンド探索する
-            val expectedGen = reloadGeneration.get()
-            val outcome = runAsyncRegistration(
-                executor = dexWorker,
-                onComplete = if (syncReady) null else guard.onAsyncComplete,
-                onSubmitFailure = { Log.w(TAG, "Failed to submit installer UI DexKit scan", it) },
-            ) {
-                if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-                val batch = DexFeatureCache.resolveAppFeaturesBatch(
-                    features = missedScanners,
-                    target = target,
-                    context = currentContext(),
-                )
-                if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-                val asyncMethods = mutableListOf<Method>()
-                batch[DexFeatureCache.FEATURE_INSTALLER_MODERN]?.get("fragmentClass")?.let { clsName ->
-                    runCatching {
-                        installModernErrorUiHook(loader, loader.loadClass(clsName))
-                    }.onSuccess { asyncMethods.add(it) }.onFailure {
-                        Log.w(TAG, "Modern installer error layout unsupported (async)", it)
-                    }
-                }
-                batch[DexFeatureCache.FEATURE_INSTALLER_DIALOG]?.let { bindings ->
-                    val fragName = bindings["fragmentClass"]
-                    val failedName = bindings["failedClass"]
-                    if (fragName != null && failedName != null) {
-                        runCatching {
-                            installDialogErrorUiHook(loader.loadClass(fragName), loader.loadClass(failedName))
-                        }.onSuccess { asyncMethods.add(it) }.onFailure {
-                            Log.w(TAG, "Dialog installer error layout unsupported (async)", it)
+        for ((feature, scanner) in scanners) {
+            catchNonFatal {
+                val direct: (() -> Method)? = try {
+                    when (feature) {
+                        DexFeatureCache.FEATURE_INSTALLER_MODERN -> {
+                            val fragment = loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallationFragment")
+                            fun() = installModernErrorUiHook(loader, fragment)
+                        }
+                        DexFeatureCache.FEATURE_INSTALLER_DIALOG -> {
+                            val fragment = loader.loadClass("com.android.packageinstaller.v2.ui.fragments.InstallFailedFragment")
+                            val failed = loader.loadClass("com.android.packageinstaller.v2.model.InstallFailed")
+                            fun() = installDialogErrorUiHook(fragment, failed)
+                        }
+                        else -> {
+                            val activity = loader.loadClass("com.android.packageinstaller.InstallFailed")
+                            fun() = installLegacyErrorUiHook(activity)
                         }
                     }
+                } catch (_: ClassNotFoundException) {
+                    null
                 }
-                batch[DexFeatureCache.FEATURE_INSTALLER_LEGACY]?.get("activityClass")?.let { clsName ->
-                    runCatching {
-                        installLegacyErrorUiHook(loader.loadClass(clsName))
-                    }.onSuccess { asyncMethods.add(it) }.onFailure {
-                        Log.w(TAG, "Legacy installer error layout unsupported (async)", it)
+                if (direct != null) {
+                    syncMethods.add(direct())
+                } else {
+                    val cached = guard.registration.read(feature)
+                    when {
+                        cached == null -> missed[feature] = scanner
+                        cached.ready -> syncMethods.add(install(feature, cached.bindings))
+                        else -> results[feature] = ScanResult.Missing
                     }
                 }
-                if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-                if (asyncMethods.isNotEmpty()) {
-                    // 同じ機能のセッションを置き換えるので、同期登録済みのメソッドも含める。
-                    installAppDeopt("installer_ui", loader, syncMethods + asyncMethods, context)
-                    if (reloadGeneration.get() != expectedGen) return@runAsyncRegistration
-                    installerLoader = loader
-                    scheduleHealthy(
-                        scopeKey = "installer",
-                        delayMs = APP_HEALTHY_DELAY_MS,
-                        guardFile = guardFile,
-                        guardSignature = guardSig,
-                        resetEpoch = resetEpoch,
-                        host = hostPackage,
-                        processName = processName,
-                    )
-                } else if (!syncReady && batch.size == missedScanners.size) {
-                    // 全スキャンが正常完了しフック不要と判明した場合のみストライクを解消する
-                    CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-                    reportGuardStatus(hostPackage, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
-                }
+            }.onFailure {
+                results[feature] = ScanResult.Failed
+                if (BuildConfig.DEBUG) Log.w(TAG, "Installer layout unsupported: $feature", it)
             }
-            // 同期登録済みなら追加の探索を待たずに旧フックを解除する。
-            if (!syncReady) return@registerGuardedApp outcome
-        } else if (!syncReady) {
-            CrashGuard.markHealthy(guardFile, guardSig, resetEpoch = resetEpoch)
-            reportGuardStatusAsync(hostPackage, processName, blocked = false, strikes = 0, resetEpoch = resetEpoch)
         }
-        RegistrationOutcome.COMPLETED
+
+        fun registered(methods: List<Method>) {
+            installAppDeopt("installer_ui", loader, methods, context)
+            installerLoader = loader
+            scheduleHealthy("installer", APP_HEALTHY_DELAY_MS, guardFile, guardSig, resetEpoch, hostPackage, processName)
+        }
+        fun finishIfMissing() {
+            if (DexFeatureCache.allMissing(scanners.keys, results)) {
+                markHealthy(guardFile, guardSig, resetEpoch, hostPackage, processName)
+            }
+        }
+
+        val syncReady = syncMethods.isNotEmpty()
+        if (syncReady) registered(syncMethods)
+        if (missed.isEmpty()) {
+            if (!syncReady) finishIfMissing()
+            return@registerGuardedApp RegistrationOutcome.COMPLETED
+        }
+        val outcome = runAsyncRegistration(
+            executor = workers,
+            onComplete = if (syncReady) null else guard.onAsyncComplete,
+            onSubmitFailure = { Log.w(TAG, "Failed to submit installer UI DexKit scan", it) },
+        ) {
+            if (hotReloadGate.isRetired) return@runAsyncRegistration
+            val batch = DexFeatureCache.resolveAppFeaturesBatch(
+                missed, guard.registration, currentContext(), ::whileActive,
+            )
+            whileActive {
+                results.putAll(batch)
+                val methods = batch.mapNotNull { (feature, result) ->
+                    if (result !is ScanResult.Found) return@mapNotNull null
+                    catchNonFatal { install(feature, result.bindings) }.onFailure {
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Installer layout unsupported: $feature", it)
+                    }.getOrNull()
+                }
+                if (methods.isNotEmpty()) registered(syncMethods + methods)
+                else if (!syncReady) finishIfMissing()
+            }
+        }
+        // 同期登録済みなら追加の探索を待たずに旧フックを解除する。
+        if (syncReady) RegistrationOutcome.COMPLETED else outcome
     }
 
     private fun installModernErrorUiHook(loader: ClassLoader, fragment: Class<*>): Method {
@@ -1173,11 +1012,11 @@ class HookEntry : XposedModule() {
                         popup.setTitle(reason.first)
                         view.text = reason.second
                         view.visibility = View.VISIBLE
-                    }.onFailure { Log.w(TAG, "Could not display install failure reason", it) }
+                    }.onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Could not display install failure reason", it) }
                     result
                 }
             }
-        Log.i(TAG, "INSTALL_ERROR_UI_READY modern")
+        if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_ERROR_UI_READY modern")
         return update
     }
 
@@ -1200,16 +1039,44 @@ class HookEntry : XposedModule() {
                         val failure = data.get(chain.thisObject) ?: return@runCatching
                         val reason = explain(popup.context, legacyCode.getInt(failure),
                             statusMessage.get(failure) as? String) ?: return@runCatching
-                        popup.setOnShowListener {
-                            runCatching { showDetailedError(popup, reason) }
-                                .onFailure { Log.w(TAG, "Could not display install failure reason", it) }
-                        }
-                    }.onFailure { Log.w(TAG, "Could not prepare install failure reason", it) }
+                        showWhenAttached(popup, reason)
+                    }.onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Could not prepare install failure reason", it) }
                     result
                 }
             }
-        Log.i(TAG, "INSTALL_ERROR_UI_READY dialog")
+        if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_ERROR_UI_READY dialog")
         return create
+    }
+
+    /** ホストの表示リスナーを変更せず、最初の接続時または世代終了時に監視を外す。 */
+    private fun showWhenAttached(popup: Dialog, reason: Pair<String, String>) {
+        val decor = popup.window?.decorView ?: return
+        if (decor.isAttachedToWindow) {
+            showDetailedError(popup, reason)
+            return
+        }
+        val listener = object : View.OnAttachStateChangeListener {
+            var retirement: CancelHandle? = null
+
+            override fun onViewAttachedToWindow(view: View) {
+                view.removeOnAttachStateChangeListener(this)
+                retirement?.cancel()
+                whileActive {
+                    catchNonFatal { showDetailedError(popup, reason) }.onFailure {
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Could not display install failure reason", it)
+                    }
+                }
+            }
+
+            override fun onViewDetachedFromWindow(view: View) = Unit
+        }
+        val weakView = WeakReference(decor)
+        val weakListener = WeakReference(listener)
+        listener.retirement = hotReloadGate.addRequiredRetireAction {
+            weakListener.get()?.let { weakView.get()?.removeOnAttachStateChangeListener(it) }
+            true
+        }
+        decor.addOnAttachStateChangeListener(listener)
     }
 
     private fun installLegacyErrorUiHook(activityClass: Class<*>): Method {
@@ -1227,15 +1094,16 @@ class HookEntry : XposedModule() {
                     if (explainsInstallErrors()) runCatching {
                         val activity = chain.thisObject as? Activity ?: return@runCatching
                         val popup = dialog.get(activity) as? Dialog ?: return@runCatching
-                        val code = activity.intent.getIntExtra("android.content.pm.extra.LEGACY_STATUS", -110)
+                        val key = "android.content.pm.extra.LEGACY_STATUS"
+                        val code = if (activity.intent.hasExtra(key)) activity.intent.getIntExtra(key, 0) else null
                         val raw = activity.intent.getStringExtra("android.content.pm.extra.STATUS_MESSAGE")
                         val reason = explain(activity, code, raw) ?: return@runCatching
                         showDetailedError(popup, reason)
-                    }.onFailure { Log.w(TAG, "Could not display legacy install failure reason", it) }
+                    }.onFailure { if (BuildConfig.DEBUG) Log.w(TAG, "Could not display legacy install failure reason", it) }
                     result
                 }
             }
-        Log.i(TAG, "INSTALL_ERROR_UI_READY legacy")
+        if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_ERROR_UI_READY legacy")
         return create
     }
 
@@ -1254,17 +1122,19 @@ class HookEntry : XposedModule() {
         text.visibility = View.VISIBLE
     }
 
-    private fun explain(context: Context, code: Int, raw: String?): Pair<String, String>? {
-        if (code >= 0) return null
+    private fun explain(context: Context, code: Int?, raw: String?): Pair<String, String>? {
+        if (code != null && code >= 0) return null
         val module = context.createPackageContext(BuildConfig.APPLICATION_ID, Context.CONTEXT_IGNORE_SECURITY)
-        val reason = InstallErrorReason.fromLegacyCode(code, code in samsungInstallCodes)
+        val reason = InstallErrorReason.fromLegacyCode(code, code != null && code in samsungInstallCodes)
         val title = module.getString(reason.title)
         val detail = module.getString(reason.detail)
         val system = raw?.replace(Regex("\\s+"), " ")?.trim()?.take(180)
         val body = buildString {
             append(detail)
-            append("\n\n")
-            append(module.getString(R.string.error_code, code))
+            if (code != null) {
+                append("\n\n")
+                append(module.getString(R.string.error_code, code))
+            }
             if (!system.isNullOrEmpty()) {
                 append("\n")
                 append(module.getString(R.string.error_system_detail, system))
@@ -1284,43 +1154,44 @@ class HookEntry : XposedModule() {
     private fun register(loader: ClassLoader): Boolean {
         val guardFile = CrashGuard.systemServerFile()
         val guardSig = CrashGuard.hostSignatureForSystemServer()
-        val resetEpoch = guardResetEpoch()
-        val allowed = CrashGuard.beginAttempt(
-            guardFile, guardSig, resetEpoch = resetEpoch,
-            nowMs = System.currentTimeMillis(), pid = Process.myPid(),
+        val attempt = CrashGuard.beginAttemptDetailed(
+            guardFile, guardSig, resetEpoch = guardResetEpoch(), pid = Process.myPid(),
         )
-        if (!allowed) {
+        val resetEpoch = attempt.state.resetEpoch
+        if (!attempt.allowed) {
             reportGuardStatusAsync(
                 host = GuardStatusStore.HOST_SYSTEM_SERVER,
                 processName = GuardStatusStore.HOST_SYSTEM_SERVER,
                 blocked = true,
-                strikes = CrashGuard.readCurrentStrikes(guardFile),
+                strikes = attempt.state.strikes,
                 resetEpoch = resetEpoch,
                 delayMs = SYSTEM_SERVER_BLOCKED_REPORT_DELAY_MS,
             )
             return false
         }
+        remoteFlags.refreshIfNeeded()
         val deoptAttempted = HashSet<Executable>()
         val lowTargetReady = runCatching { registerLowTargetSdk(loader, deoptAttempted) }.getOrElse {
-            Log.w(TAG, "Low target SDK layout unsupported", it)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Low target SDK layout unsupported", it)
             false
         }
         val signatureReady = runCatching { registerSignatureUpdate(loader, deoptAttempted) }.getOrElse {
-            Log.w(TAG, "Signature update layout unsupported", it)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Signature update layout unsupported", it)
             false
         }
         if (signatureReady) runCatching { registerOwnedPermissionUpdate(loader, deoptAttempted) }.onFailure {
-            Log.w(TAG, "Own-permission update layout unsupported", it)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Own-permission update layout unsupported", it)
         }
         val downgradeReady = runCatching { registerDowngrade(loader, deoptAttempted) }.getOrElse {
-            Log.w(TAG, "Downgrade check layout unsupported", it)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Downgrade check layout unsupported", it)
             false
         }
         val verifierReady = runCatching { registerSelectedVerificationBypass(loader, deoptAttempted) }.getOrElse {
-            Log.w(TAG, "Verification layout unsupported", it)
+            if (BuildConfig.DEBUG) Log.w(TAG, "Verification layout unsupported", it)
             false
         }
         val ready = lowTargetReady || signatureReady || downgradeReady || verifierReady
+        if (!ready) Log.w(TAG, "SYSTEM_REGISTRATION_FAILED")
         if (ready) {
             hostLoader = loader
             // system_server はブート後半の安定稼働を待ってから markHealthy を遅延実行する
@@ -1343,7 +1214,7 @@ class HookEntry : XposedModule() {
             this,
             *classes,
             attempted = deoptAttempted,
-            onError = { member, error -> Log.w(TAG, "deoptimize failed: $member", error) },
+            onError = { member, error -> if (BuildConfig.DEBUG) Log.w(TAG, "deoptimize failed: $member", error) },
         )
     }
 
@@ -1379,7 +1250,7 @@ class HookEntry : XposedModule() {
                         return@invoke chain.proceed()
                     }
                     try {
-                        Log.i(TAG, "INSTALL_VERIFICATION_SKIPPED package=$incoming")
+                        if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_VERIFICATION_SKIPPED package=$incoming")
                         chain.proceed()
                     } finally {
                         flags.setInt(instance, previous)
@@ -1387,7 +1258,7 @@ class HookEntry : XposedModule() {
                 }
             }
         deoptimizeSystemClasses(deoptAttempted, session)
-        Log.i(TAG, "INSTALL_VERIFICATION_BYPASS_READY")
+        if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_VERIFICATION_BYPASS_READY")
         return true
     }
 
@@ -1438,12 +1309,12 @@ class HookEntry : XposedModule() {
                             hasSharedUser.invoke(existing) == false
                     }.getOrDefault(false)
                     if (!eligible) return@invoke result
-                    Log.i(TAG, "VERSION_DOWNGRADE_ALLOWED package=$incoming")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "VERSION_DOWNGRADE_ALLOWED package=$incoming")
                     AndroidPair.create(1, null)
                 }
             }
         deoptimizeSystemClasses(deoptAttempted, service)
-        Log.i(TAG, "VERSION_DOWNGRADE_HOOK_READY")
+        if (BuildConfig.DEBUG) Log.i(TAG, "VERSION_DOWNGRADE_HOOK_READY")
         return true
     }
 
@@ -1509,7 +1380,7 @@ class HookEntry : XposedModule() {
                 }
             transaction.addHook(prepareHook)
             deoptimizeSystemClasses(deoptAttempted, helper, request)
-            Log.i(TAG, "INSTALL_COMPAT_HOOK_READY ${prepare.name} ${if (mutableFlags) "mutable" else "getter"}")
+            if (BuildConfig.DEBUG) Log.i(TAG, "INSTALL_COMPAT_HOOK_READY ${prepare.name} ${if (mutableFlags) "mutable" else "getter"}")
             transaction.commit()
         } catch (error: Throwable) {
             transaction.rollback()
@@ -1608,7 +1479,7 @@ class HookEntry : XposedModule() {
                                 cause.javaClass.getDeclaredField("error").apply { isAccessible = true }.getInt(cause)
                             }.getOrNull()
                             if (error != UPDATE_INCOMPATIBLE) throw failure
-                            Log.w(TAG, "Allowing signature update for $requested")
+                            if (BuildConfig.DEBUG) Log.w(TAG, "Allowing signature update for $requested")
                             false
                         }
                     }
@@ -1616,7 +1487,7 @@ class HookEntry : XposedModule() {
             transaction.addHook(verifierHook)
 
             deoptimizeSystemClasses(deoptAttempted, helper, verifier.declaringClass, signingDetails)
-            Log.i(TAG, "SIGNATURE_UPDATE_HOOK_READY")
+            if (BuildConfig.DEBUG) Log.i(TAG, "SIGNATURE_UPDATE_HOOK_READY")
             transaction.commit()
         } catch (error: Throwable) {
             transaction.rollback()
@@ -1685,12 +1556,12 @@ class HookEntry : XposedModule() {
                             hasSharedUser.invoke(existing) == false
                     }.getOrDefault(false)
                     if (!eligible) return@invoke result
-                    Log.i(TAG, "OWN_PERMISSION_SIGNATURE_ALLOWED package=$incoming")
+                    if (BuildConfig.DEBUG) Log.i(TAG, "OWN_PERMISSION_SIGNATURE_ALLOWED package=$incoming")
                     true
                 }
             }
         deoptimizeSystemClasses(deoptAttempted, helper)
-        Log.i(TAG, "OWN_PERMISSION_SIGNATURE_HOOK_READY ${permissionCheck.name}")
+        if (BuildConfig.DEBUG) Log.i(TAG, "OWN_PERMISSION_SIGNATURE_HOOK_READY ${permissionCheck.name}")
         return true
     }
 

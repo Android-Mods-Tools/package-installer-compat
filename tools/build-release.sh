@@ -17,6 +17,8 @@ mkdir -p dist
 "$tools/zipalign" -P 16 -f 4 "$output/app-release-unsigned.apk" "$staging/aligned.apk"
 "$tools/apksigner" sign --ks .signing/release.keystore \
     --ks-key-alias legacy-sdk-compat-release --ks-pass file:.signing/password \
+    --v1-signing-enabled false --v2-signing-enabled true \
+    --v3-signing-enabled true --v4-signing-enabled false \
     --debuggable-apk-permitted false --out "dist/$name-release.apk" "$staging/aligned.apk"
 "$tools/zipalign" -c -P 16 4 "dist/$name-release.apk"
 "$tools/apksigner" verify --verbose --print-certs "dist/$name-release.apk" > "dist/$name-signature.txt"

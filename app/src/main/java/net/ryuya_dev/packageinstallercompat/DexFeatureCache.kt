@@ -8,8 +8,6 @@ import android.os.Process
 import android.util.Log
 import io.github.libxposed.service.XposedService
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileOutputStream
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
@@ -52,6 +50,7 @@ internal object DexFeatureCache {
     @Volatile private var moduleInfo: ApplicationInfo? = null
     @Volatile private var nativeLoaded = false
     private val memoryCache = ConcurrentHashMap<String, CachedEntry>()
+    private val reportedFailures = ConcurrentHashMap.newKeySet<String>()
 
     internal data class CachedEntry(val ready: Boolean, val bindings: Map<String, String>)
 
@@ -63,7 +62,11 @@ internal object DexFeatureCache {
         val processName: String? = null,
         val hostVersionCode: Long = 0L,
         val splitSourceDirs: List<String> = emptyList(),
-    )
+    ) {
+        val snapshot by lazy {
+            ApkSnapshot(apkPath, hostVersionCode, splitSourceDirs, safeFingerprint(), safeSdkInt())
+        }
+    }
 
     /** ネイティブライブラリ 3 段ロードの解決先。 */
     internal sealed class NativeLoadTarget {
@@ -83,7 +86,7 @@ internal object DexFeatureCache {
             val apkOk = cached.sourceDir?.let { File(it).isFile } == true
             if (nativeOk || apkOk) return cached
         }
-        val refreshed = runCatching {
+        val refreshed = catchNonFatal {
             context?.packageManager?.getApplicationInfo(BuildConfig.APPLICATION_ID, 0)
         }.getOrNull()
         if (refreshed != null) {
@@ -113,7 +116,7 @@ internal object DexFeatureCache {
         if (!sourceDir.isNullOrBlank()) {
             val apk = File(sourceDir)
             if (apk.isFile) {
-                val storedEntry = runCatching {
+                val storedEntry = catchNonFatal {
                     ZipFile(apk).use { zip ->
                         supportedAbis.map { "lib/$it/libdexkit.so" }.firstOrNull { entryName ->
                             zip.getEntry(entryName)?.method == ZipEntry.STORED
@@ -164,15 +167,8 @@ internal object DexFeatureCache {
         return File(dir, "dexkit_$sanitized.properties")
     }
 
-    /** 分割 APK パス群からサイズ・更新時刻を含む正規化シグネチャを構築する。 */
-    internal fun buildSplitSignature(splitSourceDirs: List<String>): String =
-        splitSourceDirs
-            .filter { it.isNotBlank() }
-            .sorted()
-            .joinToString(",") { path ->
-                val split = File(path)
-                if (split.isFile) "$path:${split.length()}:${split.lastModified()}" else path
-            }
+    private fun appKey(feature: String, schema: Int, version: Int, signature: String): String =
+        "$feature|$schema|$version|$signature"
 
     /** アプリ側キャッシュキーを構築する（OS・SDK・スキーマ・ホスト版・APK・split APK を網羅）。 */
     internal fun buildAppKey(
@@ -187,8 +183,9 @@ internal object DexFeatureCache {
         schemaVersion: Int = APP_CACHE_SCHEMA_VERSION,
         moduleVersion: Int = BuildConfig.VERSION_CODE,
     ): String {
-        val splitSig = buildSplitSignature(splitSourceDirs)
-        return "$feature|$schemaVersion|$moduleVersion|$fingerprint|$sdkInt|$hostVersionCode|$apkPath|$apkLength|$apkLastModified|$splitSig"
+        val splits = ApkSnapshot.splitSignature(splitSourceDirs)
+        val signature = "$fingerprint|$sdkInt|$hostVersionCode|$apkPath|$apkLength|$apkLastModified|$splits"
+        return appKey(feature, schemaVersion, moduleVersion, signature)
     }
 
     /** system_server 向けキャッシュのバージョン署名を構築する。 */
@@ -219,295 +216,139 @@ internal object DexFeatureCache {
         return CachedEntry(ready = state == STATE_READY, bindings = bindings)
     }
 
-    /**
-     * キャッシュからのみ高速にアプリ機能バインディングを読み取る（DexKit 解析は一切実行しない）。
-     * メインスレッドのブロックを回避するため、起動時チェックに利用する。
-     */
-    fun readCachedAppFeature(
-        feature: String,
-        target: AppTargetInfo,
-        context: Context? = null,
-    ): CachedEntry? {
-        val apk = File(target.apkPath).takeIf { it.isFile && it.canRead() } ?: return null
-        val key = buildAppKey(
-            feature = feature,
-            apkPath = apk.path,
-            apkLength = apk.length(),
-            apkLastModified = apk.lastModified(),
-            hostVersionCode = target.hostVersionCode,
-            splitSourceDirs = target.splitSourceDirs,
-        )
-        memoryCache[key]?.let { return it }
-        val cacheFile = appCacheFile(
-            context = context,
-            deviceProtectedDataDir = target.deviceProtectedDataDir,
-            dataDir = target.dataDir,
-            processName = target.processName,
-        ) ?: return null
-        return readAppDisk(cacheFile, key)?.also { memoryCache[key] = it }
+    internal sealed interface ScanResult {
+        data class Found(val bindings: Map<String, String>) : ScanResult
+        data object Missing : ScanResult
+        data object Failed : ScanResult
     }
 
-    /**
-     * 単一のアプリプロセス向け機能を解決しキャッシュする（バックグラウンドスレッドからの呼び出し前提）。
-     * 一時例外時は STATE_MISSING を永続化せず次回再試行を許可する。
-     */
-    @Synchronized
-    fun resolveAppFeature(
-        feature: String,
-        target: AppTargetInfo,
-        context: Context? = null,
-        scanner: (DexKitBridge) -> Map<String, String>?,
-    ): Map<String, String>? {
-        val apk = File(target.apkPath).takeIf { it.isFile && it.canRead() } ?: return null
-        val key = buildAppKey(
-            feature = feature,
-            apkPath = apk.path,
-            apkLength = apk.length(),
-            apkLastModified = apk.lastModified(),
-            hostVersionCode = target.hostVersionCode,
-            splitSourceDirs = target.splitSourceDirs,
-        )
-        val cacheFile = appCacheFile(
-            context = context,
-            deviceProtectedDataDir = target.deviceProtectedDataDir,
-            dataDir = target.dataDir,
-            processName = target.processName,
-        )
-        return resolveAppFeatureWithRunner(
-            feature = feature,
-            key = key,
-            cacheFile = cacheFile,
-            scanRunner = {
-                ensureNativeLoaded(context)
-                DexKitBridge.create(apk.path).use { bridge ->
-                    bridge.setThreadNum(2)
-                    scanner(bridge)
+    internal fun allMissing(features: Set<String>, results: Map<String, ScanResult>): Boolean =
+        features.isNotEmpty() && features == results.keys && results.values.all { it == ScanResult.Missing }
+
+    private fun CachedEntry.result(): ScanResult = if (ready) ScanResult.Found(bindings) else ScanResult.Missing
+
+    internal fun scanFeature(feature: String, scan: () -> Map<String, String>?): ScanResult =
+        catchNonFatal {
+            val bindings = scan()
+            if (bindings.isNullOrEmpty()) ScanResult.Missing else ScanResult.Found(bindings)
+        }.onFailure { logWarn("DEXKIT_APP_SCAN_FAILED feature=$feature", it) }.getOrDefault(ScanResult.Failed)
+
+    /** 同期照会と非同期解析で同じスナップショットを使い、最初のメモリミス時だけファイルを開く。 */
+    internal class AppCache(
+        private val file: File?,
+        private val load: (File) -> Properties = ::loadProperties,
+    ) {
+        private val properties by lazy { file?.let(load) ?: Properties() }
+
+        fun read(key: String): CachedEntry? = memoryCache[key] ?:
+            properties.getProperty(key)?.let(::decode)?.also { memoryCache[key] = it }
+
+        fun store(results: Map<String, ScanResult>) {
+            val updates = results.mapNotNull { (key, result) ->
+                val entry = when (result) {
+                    is ScanResult.Found -> CachedEntry(true, result.bindings)
+                    ScanResult.Missing -> CachedEntry(false, emptyMap())
+                    ScanResult.Failed -> return@mapNotNull null
                 }
-            },
-        )
+                memoryCache[key] = entry
+                key to entry
+            }
+            if (file == null || updates.isEmpty()) return
+            catchNonFatal {
+                file.withStateLock {
+                    val data = properties
+                    for ((key, entry) in updates) {
+                        val prefix = key.substringBefore('|') + "|"
+                        data.stringPropertyNames().filter { it.startsWith(prefix) }.forEach { data.remove(it) }
+                        while (data.size >= MAX_APP_ENTRIES) data.remove(data.keys.first())
+                        data.setProperty(key, encode(entry.ready, entry.bindings))
+                    }
+                    file.storeAtomically(data)
+                }
+            }.onFailure { logWarn("DEXKIT_CACHE_WRITE_FAILED file=${file.name}", it) }
+        }
     }
 
-    /**
-     * 複数機能のキャッシュミス分を 1 つの DexKitBridge でまとめて解析する（バックグラウンド実行用）。
-     * 一時例外が発生した機能には STATE_MISSING を書込まず、正常完了して未検出だった場合のみ負キャッシュする。
-     */
+    internal class Registration(val target: AppTargetInfo, context: Context?) {
+        val cache = AppCache(appCacheFile(context, target.deviceProtectedDataDir, target.dataDir, target.processName))
+
+        fun key(feature: String) =
+            appKey(feature, APP_CACHE_SCHEMA_VERSION, BuildConfig.VERSION_CODE, target.snapshot.signature)
+
+        fun read(feature: String): CachedEntry? = cache.read(key(feature))
+    }
+
+    /** 初期化や close に失敗したバッチは、途中で取得した結果を含めて無効にする。 */
+    internal fun scanBatch(
+        features: Set<String>,
+        scan: () -> Map<String, ScanResult>,
+    ): Map<String, ScanResult> = catchNonFatal(scan)
+        .onFailure { logWarn("DEXKIT_BRIDGE_FAILED features=$features", it) }
+        .getOrElse { features.associateWith { ScanResult.Failed } }
+
+    /** DexKit の終了処理を終えてから、稼働中の世代でのみ解析結果を保存する。 */
     @Synchronized
     fun resolveAppFeaturesBatch(
         features: Map<String, (DexKitBridge) -> Map<String, String>?>,
-        target: AppTargetInfo,
-        context: Context? = null,
-    ): Map<String, Map<String, String>?> {
-        val apk = File(target.apkPath).takeIf { it.isFile && it.canRead() } ?: return emptyMap()
-        val cacheFile = appCacheFile(
-            context = context,
-            deviceProtectedDataDir = target.deviceProtectedDataDir,
-            dataDir = target.dataDir,
-            processName = target.processName,
-        )
-        val resolved = LinkedHashMap<String, Map<String, String>?>()
-        val missed = LinkedHashMap<String, Pair<String, (DexKitBridge) -> Map<String, String>?>>()
-
-        for ((feature, scanner) in features) {
-            val key = buildAppKey(
-                feature = feature,
-                apkPath = apk.path,
-                apkLength = apk.length(),
-                apkLastModified = apk.lastModified(),
-                hostVersionCode = target.hostVersionCode,
-                splitSourceDirs = target.splitSourceDirs,
-            )
-            val cached = memoryCache[key] ?: cacheFile?.let { readAppDisk(it, key) }?.also {
-                memoryCache[key] = it
-            }
-            if (cached != null) {
-                resolved[feature] = cached.bindings.takeIf { cached.ready }
-            } else {
-                missed[feature] = key to scanner
-            }
+        registration: Registration,
+        context: Context?,
+        publish: (() -> Unit) -> Unit,
+    ): Map<String, ScanResult> {
+        val target = registration.target
+        if (!target.snapshot.readable) return features.mapValues { ScanResult.Failed }
+        val resolved = LinkedHashMap<String, ScanResult>()
+        for (feature in features.keys) {
+            registration.read(feature)?.let { resolved[feature] = it.result() }
         }
-
+        val missed = features.filterKeys { it !in resolved }
         if (missed.isEmpty()) return resolved
-
-        val opened = runCatching {
+        val scanned = scanBatch(missed.keys) {
             ensureNativeLoaded(context)
-            DexKitBridge.create(apk.path)
-        }.onFailure { error ->
-            logWarn(
-                "DEXKIT_BRIDGE_OPEN_FAILED features=${missed.keys} ${error.javaClass.simpleName}: ${error.message}",
-                error,
-            )
-        }.getOrNull() ?: return resolved
-
-        opened.use { bridge ->
-            bridge.setThreadNum(2)
-            for ((feature, pair) in missed) {
-                val (key, scanner) = pair
-                val outcome = runCatching { scanner(bridge) }
-                if (outcome.isFailure) {
-                    val error = outcome.exceptionOrNull()
-                    logWarn(
-                        "DEXKIT_APP_SCAN_FAILED feature=$feature ${error?.javaClass?.simpleName}: ${error?.message}",
-                        error,
-                    )
-                    resolved[feature] = null
-                    continue
+            DexKitBridge.create(target.apkPath).use { bridge ->
+                bridge.setThreadNum(2)
+                missed.mapValues { (feature, scanner) ->
+                    if (Thread.currentThread().isInterrupted) ScanResult.Failed
+                    else scanFeature(feature) { scanner(bridge) }
                 }
-                val found = outcome.getOrNull()
-                val entry = if (!found.isNullOrEmpty()) {
-                    CachedEntry(ready = true, bindings = found)
-                } else {
-                    CachedEntry(ready = false, bindings = emptyMap())
-                }
-                memoryCache[key] = entry
-                if (cacheFile != null) {
-                    writeAppDisk(cacheFile, key, entry)
-                }
-                resolved[feature] = found?.takeIf { it.isNotEmpty() }
             }
         }
-        return resolved
+        publish { registration.cache.store(scanned.mapKeys { registration.key(it.key) }) }
+        return resolved + scanned
     }
 
-    /**
-     * キャッシュ照会・スキャン実行・永続化のコア処理。
-     * scanRunner が例外を送出した場合は STATE_MISSING を永続化せず null を返し、次回再試行できるようにする。
-     */
     internal fun resolveAppFeatureWithRunner(
         feature: String,
         key: String,
         cacheFile: File?,
         scanRunner: () -> Map<String, String>?,
     ): Map<String, String>? {
-        memoryCache[key]?.let { entry ->
-            return entry.bindings.takeIf { entry.ready }
+        val cache = AppCache(cacheFile)
+        val result = cache.read(key)?.result() ?: scanFeature(feature, scanRunner).also {
+            cache.store(mapOf(key to it))
         }
-        if (cacheFile != null) {
-            readAppDisk(cacheFile, key)?.let { entry ->
-                memoryCache[key] = entry
-                return entry.bindings.takeIf { entry.ready }
-            }
-        }
-
-        val outcome = runCatching { scanRunner() }
-        if (outcome.isFailure) {
-            val error = outcome.exceptionOrNull()
-            logWarn(
-                "DEXKIT_APP_SCAN_FAILED feature=$feature ${error?.javaClass?.simpleName}: ${error?.message}",
-                error,
-            )
-            // 一時例外（UnsatisfiedLinkError / I/O / OOM 等）では負キャッシュを永続化しない
-            return null
-        }
-
-        val found = outcome.getOrNull()
-        val entry = if (!found.isNullOrEmpty()) {
-            CachedEntry(ready = true, bindings = found)
-        } else {
-            CachedEntry(ready = false, bindings = emptyMap())
-        }
-        memoryCache[key] = entry
-        if (cacheFile != null) {
-            writeAppDisk(cacheFile, key, entry)
-        }
-        return found?.takeIf { it.isNotEmpty() }
+        return (result as? ScanResult.Found)?.bindings
     }
 
-    /** テスト用のインメモリキャッシュ消去ヘルパー。 */
-    internal fun clearMemoryCacheForTest() {
-        memoryCache.clear()
-    }
+    internal fun clearMemoryCacheForTest() = memoryCache.clear()
 
-    internal fun readAppDisk(file: File, key: String): CachedEntry? {
-        if (!file.isFile) return null
-        return runCatching {
-            val props = Properties()
-            FileInputStream(file).use { props.load(it) }
-            val raw = props.getProperty(key) ?: return@runCatching null
-            decode(raw)
-        }.onFailure { error ->
-            logWarn("DEXKIT_CACHE_READ_FAILED file=${file.absolutePath}", error)
-        }.getOrNull()
-    }
+    private fun loadProperties(file: File): Properties = catchNonFatal {
+        Properties().apply { if (file.isFile) file.inputStream().use { load(it) } }
+    }.onFailure { logWarn("DEXKIT_CACHE_READ_FAILED file=${file.name}", it) }.getOrElse { Properties() }
 
-    internal fun writeAppDisk(file: File, key: String, entry: CachedEntry): Boolean {
-        return withFileLock(file) {
-            runCatching {
-                val parent = file.parentFile
-                if (parent != null && !parent.exists() && !parent.mkdirs() && !parent.isDirectory) {
-                    logWarn("DEXKIT_CACHE_MKDIR_FAILED dir=${parent.absolutePath}")
-                    return@runCatching false
-                }
-                val props = Properties()
-                if (file.isFile && file.canRead()) {
-                    runCatching { FileInputStream(file).use { props.load(it) } }
-                        .onFailure { error ->
-                            logWarn("DEXKIT_CACHE_RELOAD_FAILED file=${file.absolutePath}", error)
-                        }
-                }
-                val prefix = key.substringBefore('|') + "|"
-                props.stringPropertyNames().filter { it != key && it.startsWith(prefix) }.forEach {
-                    props.remove(it)
-                }
-                if (props.size >= MAX_APP_ENTRIES) props.clear()
-                props.setProperty(key, encode(entry.ready, entry.bindings))
-                val temp = File(
-                    file.parentFile,
-                    "${file.name}.${System.nanoTime()}.tmp",
-                )
-                FileOutputStream(temp).use { fos ->
-                    props.store(fos, "PackageInstallerCompat DexKit Cache")
-                    fos.flush()
-                    fos.fd.sync()
-                }
-                if (!temp.renameTo(file)) {
-                    logWarn("DEXKIT_CACHE_RENAME_FAILED from=${temp.absolutePath} to=${file.absolutePath}")
-                    temp.delete()
-                    return@runCatching false
-                }
-                true
-            }.onFailure { error ->
-                logWarn("DEXKIT_CACHE_WRITE_FAILED file=${file.absolutePath}", error)
-            }.getOrDefault(false)
-        }
-    }
-
-    private fun <T> withFileLock(file: File, block: () -> T): T {
-        val parent = file.parentFile
-        if (parent != null && !parent.exists()) {
-            runCatching { parent.mkdirs() }
-        }
-        val lockFile = File(parent, "${file.name}.lock")
-        val lockStream = runCatching { FileOutputStream(lockFile) }
-            .onFailure { error ->
-                logWarn("DEXKIT_CACHE_LOCK_OPEN_FAILED file=${lockFile.absolutePath}", error)
-            }
-            .getOrNull()
-        if (lockStream == null) return block()
-        return lockStream.use { stream ->
-            val lock = runCatching { stream.channel.lock() }
-                .onFailure { error ->
-                    logWarn("DEXKIT_CACHE_LOCK_FAILED file=${lockFile.absolutePath}", error)
-                }
-                .getOrNull()
-            try {
-                block()
-            } finally {
-                runCatching { lock?.release() }
-            }
-        }
-    }
+    internal fun readAppDisk(file: File, key: String): CachedEntry? =
+        loadProperties(file).getProperty(key)?.let(::decode)
 
     /**
      * モジュールアプリプロセスから services.jar を機能別に DexKit 解析し、
      * RemotePreferences へ同期書込 (commit) で永続保存する（system_server 側で安全に参照するため）。
      */
-    fun syncSystemServerFeatures(service: XposedService, context: Context? = null) {
+    fun syncSystemServerFeatures(service: XposedService, context: Context?, isCurrent: () -> Boolean) {
         val jar = File(SERVICES_JAR).takeIf { it.isFile && it.canRead() } ?: return
         val signature = buildSystemSignature(jar.length(), jar.lastModified())
         val prefs = runCatching { service.getRemotePreferences(SYSTEM_PREFS_GROUP) }.getOrNull() ?: return
         if (prefs.getString(KEY_SYSTEM_SIGNATURE, null) == signature) return
 
-        val results = runCatching {
+        val results = catchNonFatal {
             ensureNativeLoaded(context)
             DexKitBridge.create(jar.path).use { bridge ->
                 bridge.setThreadNum(2)
@@ -523,10 +364,11 @@ internal object DexFeatureCache {
             logWarn("DEXKIT_SYSTEM_SYNC_FAILED", error)
         }.getOrNull() ?: return
 
+        if (!isCurrent()) return
         val committed = writeSystemFeaturesToPrefs(prefs, signature, results)
         val hitCount = results.values.count { !it.isNullOrEmpty() }
         if (committed) {
-            runCatching { Log.i(TAG, "DEXKIT_SYSTEM_SYNCED features=$hitCount/${results.size}") }
+            if (BuildConfig.DEBUG) catchNonFatal { Log.i(TAG, "DEXKIT_SYSTEM_SYNCED features=$hitCount/${results.size}") }
         } else {
             logWarn("DEXKIT_SYSTEM_SYNC_COMMIT_FAILED features=$hitCount/${results.size}")
         }
@@ -767,7 +609,9 @@ internal object DexFeatureCache {
     private fun safeSdkInt(): Int = runCatching { Build.VERSION.SDK_INT }.getOrDefault(0)
 
     private fun logWarn(message: String, error: Throwable? = null) {
-        runCatching {
+        // 同じ種類の障害が続いても、リリース版では世代ごとに最初の一件だけ記録する。
+        if (!BuildConfig.DEBUG && !reportedFailures.add(message.substringBefore(' '))) return
+        catchNonFatal {
             if (error != null) Log.w(TAG, message, error) else Log.w(TAG, message)
         }
     }

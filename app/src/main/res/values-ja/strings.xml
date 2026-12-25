@@ -3,6 +3,9 @@
     <string name="description">インストールエラーを詳しく表示し、全アプリの署名変更やダウングレードを補助します。</string>
     <string name="allow_old_sdk">低いtarget SDKのインストールを許可</string>
     <string name="low_target_detail">target SDKが古いことだけを理由に拒否されたAPKを許可します。</string>
+    <string name="connection_loading">接続して設定を読み込んでいます…</string>
+    <string name="connection_read_failed">設定を読み込めませんでした。タップして再試行してください。</string>
+    <string name="connection_sync_failed">設定を同期できないため、変更を停止しました。フレームワークに再接続して設定を読み込み直してください。</string>
     <string name="connection_required">未接続のため設定を変更できません。Vectorでこのモジュールを「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Play ストア」に適用し、初回だけフレームワークを再読み込みしてください。</string>
     <string name="confirm_global_title">全アプリに適用しますか？</string>
     <string name="confirm_signature">全アプリで、異なる証明書による更新を許可します。端末全体のインストール条件を変更します。</string>
@@ -27,7 +30,7 @@
     <string name="error_apk_signature_title">APKの署名が無効です</string>
     <string name="error_apk_signature_detail">APKの署名がない、壊れている、またはファイル間で一致しません。APKを確認してください。</string>
     <string name="error_downgrade_title">古いアプリ版です</string>
-    <string name="error_downgrade_detail">APKのバージョンコードが、導入済みアプリより小さくなっています。</string>
+    <string name="error_downgrade_detail">バージョンコード、またはベースAPKや分割APKのリビジョンコードが、導入済みのものより小さくなっています。</string>
     <string name="error_permission_downgrade_title">権限モデルを戻せません</string>
     <string name="error_permission_downgrade_detail">APKの権限モデルが、導入済みアプリより古くなっています。</string>
     <string name="error_sandbox_downgrade_title">サンドボックスを戻せません</string>
@@ -58,6 +61,8 @@
     <string name="error_provider_detail">このAPKのプロバイダー名を別のアプリが使用しています。</string>
     <string name="error_restricted_title">インストールが制限されています</string>
     <string name="error_restricted_detail">ユーザーまたは管理者のポリシーでインストールが禁止されています。</string>
+    <string name="error_invalid_uri_title">APKの場所が無効です</string>
+    <string name="error_invalid_uri_detail">インストーラーがAPKのURIを利用できません。ファイルを選び直すか、保存場所を確認してください。</string>
     <string name="error_invalid_title">APKを読み取れません</string>
     <string name="error_invalid_detail">APKが壊れているか、内容を解析できません。ファイルと入手元を確認してください。</string>
     <string name="error_unknown_title">インストールできませんでした</string>

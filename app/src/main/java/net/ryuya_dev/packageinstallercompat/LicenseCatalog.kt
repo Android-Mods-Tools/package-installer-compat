@@ -18,11 +18,20 @@ internal fun parseLicenses(app: String, read: (String) -> String): List<LicenseE
     val notice = read("THIRD_PARTY_NOTICES.txt")
     val apache = read("Apache-2.0.txt")
     val entries = mutableListOf(LicenseEntry("project", app, "MIT", read("APP_LICENSE.txt")))
-    entries += LicenseEntry("androidx", "AndroidX", "Apache-2.0", apache, notice = notice)
-    val links = Regex("""(?m)^- \[([^]]+)]\((https://[^)]+)\)""")
-    for (link in links.findAll(notice)) {
-        val (name, url) = link.destructured
-        entries += LicenseEntry(url, name, "Apache-2.0", apache, notice = notice)
+    // NOTICE の各行を配布物の台帳として読み、対象ライブラリの本文と帰属だけを表示する。
+    val link = Regex("""\[([^]]+)]\((https://[^)]+)\)""")
+    for (row in notice.lineSequence().filter { it.startsWith("| [") }) {
+        val (project, artifact, version, license, attribution) = row.trim('|').split('|').map { it.trim() }
+        val (title, url) = requireNotNull(link.matchEntire(project)).destructured
+        val body = when (license) {
+            "Apache-2.0" -> apache
+            "MIT" -> read("xposed-runtime-kit-MIT.txt")
+            "Apache-2.0 / LGPL-3.0" -> listOf(
+                apache, read("DexKit-Core-LGPL-3.0.txt"), read("GPL-3.0.txt"),
+            ).joinToString("\n\n")
+            else -> error("未登録のライセンスです: $license")
+        }
+        entries += LicenseEntry(artifact, title, license, body, version, "$attribution\n\n$url")
     }
     return entries
 }

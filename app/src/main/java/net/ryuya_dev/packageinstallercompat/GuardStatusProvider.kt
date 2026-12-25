@@ -49,6 +49,7 @@ class GuardStatusProvider : ContentProvider() {
             moduleVersion = moduleVersion,
             resetEpoch = resetEpoch,
         )
+        if (saved) (appContext.applicationContext as? CompatApplication)?.onGuardStatusChanged()
         return Bundle().apply { putBoolean(KEY_SAVED, saved) }
     }
 

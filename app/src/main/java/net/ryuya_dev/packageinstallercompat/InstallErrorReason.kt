@@ -1,6 +1,6 @@
 package net.ryuya_dev.packageinstallercompat
 
-/** PackageManager's legacy install codes, preserved alongside the broad public status. */
+/** 公開ステータスだけでは区別できないインストール失敗の詳細コードを分類する。 */
 internal enum class InstallErrorReason(val title: Int, val detail: Int) {
     SIGNATURE(R.string.error_signature_title, R.string.error_signature_detail),
     APK_SIGNATURE(R.string.error_apk_signature_title, R.string.error_apk_signature_detail),
@@ -20,6 +20,7 @@ internal enum class InstallErrorReason(val title: Int, val detail: Int) {
     MISSING_LIBRARY(R.string.error_library_title, R.string.error_library_detail),
     PROVIDER_CONFLICT(R.string.error_provider_title, R.string.error_provider_detail),
     RESTRICTED(R.string.error_restricted_title, R.string.error_restricted_detail),
+    INVALID_URI(R.string.error_invalid_uri_title, R.string.error_invalid_uri_detail),
     INVALID_APK(R.string.error_invalid_title, R.string.error_invalid_detail),
     REPLACE_FAILED(R.string.error_replace_title, R.string.error_replace_detail),
     DEX_OPTIMIZATION(R.string.error_dex_title, R.string.error_dex_detail),
@@ -63,7 +64,7 @@ internal enum class InstallErrorReason(val title: Int, val detail: Int) {
     UNKNOWN(R.string.error_unknown_title, R.string.error_unknown_detail);
 
     companion object {
-        fun fromLegacyCode(code: Int, samsungCodePresent: Boolean = false): InstallErrorReason = when (code) {
+        fun fromLegacyCode(code: Int?, samsungCodePresent: Boolean = false): InstallErrorReason = when (code) {
             -7 -> SIGNATURE
             -118, -103, -104 -> APK_SIGNATURE
             -25 -> DOWNGRADE
@@ -81,7 +82,8 @@ internal enum class InstallErrorReason(val title: Int, val detail: Int) {
             -9 -> MISSING_LIBRARY
             -13 -> PROVIDER_CONFLICT
             -111 -> RESTRICTED
-            -2, -3, -100 -> INVALID_APK
+            -2, -100 -> INVALID_APK
+            -3 -> INVALID_URI
             -10 -> REPLACE_FAILED
             -11 -> DEX_OPTIMIZATION
             -15 -> TEST_ONLY

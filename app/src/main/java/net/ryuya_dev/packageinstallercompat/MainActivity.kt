@@ -80,7 +80,7 @@ class MainActivity : AppCompatActivity() {
             bind(skipVerification, state, state.globalVerificationSkipEnabled, R.string.confirm_skip_verification) {
                 app.setGlobalBypass(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, it)
             }
-            resetCrashGuard.isEnabled = state.framework != null && !state.saving
+            resetCrashGuard.isEnabled = state.canEdit
             renderConnectionStatus(state, statusCard, status)
             renderCrashGuardStatus(state, crashGuardCard, crashGuardStatus)
         }
@@ -88,7 +88,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        (application as CompatApplication).refreshCrashGuardStatus()
+        val app = application as CompatApplication
+        app.retrySettings()
+        app.refreshCrashGuardStatus()
     }
 
     private fun bind(
@@ -99,7 +101,7 @@ class MainActivity : AppCompatActivity() {
         save: (Boolean) -> Unit,
     ) {
         view.setOnCheckedChangeListener(null)
-        view.isEnabled = state.framework != null && !state.saving
+        view.isEnabled = state.canEdit
         view.isChecked = enabled
         view.setOnCheckedChangeListener { _, checked ->
             if (checked && confirmation != null) {
@@ -117,14 +119,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderConnectionStatus(state: Connection, card: MaterialCardView, text: TextView) {
-        val message = when {
-            state.saveFailed -> getString(R.string.setting_error)
-            state.framework != null -> getString(R.string.framework_connected, state.framework)
-            else -> getString(R.string.connection_required)
+        val message = when (state.phase) {
+            ConnectionPhase.LOADING -> getString(R.string.connection_loading)
+            ConnectionPhase.READ_FAILED -> getString(R.string.connection_read_failed)
+            ConnectionPhase.SYNC_FAILED -> getString(R.string.connection_sync_failed)
+            ConnectionPhase.CONNECTED -> if (state.saveFailed) getString(R.string.setting_error)
+                else getString(R.string.framework_connected, state.framework)
+            ConnectionPhase.DISCONNECTED -> getString(R.string.connection_required)
         }
+        card.setOnClickListener { (application as CompatApplication).retrySettings() }
+        card.isClickable = state.phase == ConnectionPhase.READ_FAILED
+        card.isFocusable = card.isClickable
         val (containerColor, textColor) = when {
-            state.saveFailed -> MaterialR.attr.colorErrorContainer to MaterialR.attr.colorOnErrorContainer
-            state.framework != null -> MaterialR.attr.colorSecondaryContainer to MaterialR.attr.colorOnSecondaryContainer
+            state.saveFailed || state.phase == ConnectionPhase.READ_FAILED || state.phase == ConnectionPhase.SYNC_FAILED ->
+                MaterialR.attr.colorErrorContainer to MaterialR.attr.colorOnErrorContainer
+            state.phase == ConnectionPhase.CONNECTED ->
+                MaterialR.attr.colorSecondaryContainer to MaterialR.attr.colorOnSecondaryContainer
             else -> MaterialR.attr.colorTertiaryContainer to MaterialR.attr.colorOnTertiaryContainer
         }
         card.setCardBackgroundColor(MaterialColors.getColor(card, containerColor))

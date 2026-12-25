@@ -6,7 +6,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
+import java.util.Properties
 import java.util.zip.CRC32
+import net.ryuya_dev.packageinstallercompat.DexFeatureCache.ScanResult
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import org.junit.Assert.assertEquals
@@ -100,6 +102,89 @@ class CrashGuardAndDexFeatureCacheTest {
             assertEquals(0, CrashGuard.readCurrentStrikes(bgFile))
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun credentialProtectedStorageRequiresConfirmedUnlock() {
+        assertNull(CrashGuard.appFile(dataDir = "/ce"))
+        assertNull(DexFeatureCache.appCacheFile(dataDir = "/ce"))
+        assertNull(CrashGuard.resolveDeviceProtectedFilesDir(dataDir = "/ce") { false })
+        assertNull(CrashGuard.resolveDeviceProtectedFilesDir(dataDir = "/ce") { error("取得失敗") })
+        assertEquals(File("/ce/files"), CrashGuard.resolveDeviceProtectedFilesDir(dataDir = "/ce") { true })
+        assertEquals(File("/de/files"), CrashGuard.resolveDeviceProtectedFilesDir(
+            deviceProtectedDataDir = "/de", dataDir = "/ce",
+        ) { false })
+    }
+
+    @Test
+    fun onlyConfirmedMissingForEveryScannerClearsTheStrike() {
+        val directory = Files.createTempDirectory("pic-batch").toFile()
+        try {
+            val guard = File(directory, "guard")
+            val cache = File(directory, "cache")
+            val targets = setOf("one", "two")
+            val batch = mutableMapOf(
+                "one" to DexFeatureCache.scanFeature("one") { null },
+                "two" to DexFeatureCache.scanFeature("two") { throw IOException() },
+            )
+            assertTrue(CrashGuard.beginAttempt(guard, "host", 33))
+            assertEquals(ScanResult.Missing, batch["one"])
+            assertEquals(ScanResult.Failed, batch["two"])
+            if (DexFeatureCache.allMissing(targets, batch)) CrashGuard.markHealthy(guard, "host", 33)
+            assertEquals(1, CrashGuard.readCurrentStrikes(guard))
+            DexFeatureCache.AppCache(cache).store(batch)
+            assertEquals(false, DexFeatureCache.readAppDisk(cache, "one")?.ready)
+            assertNull(DexFeatureCache.readAppDisk(cache, "two"))
+            assertFalse(DexFeatureCache.allMissing(targets, batch - "two"))
+            batch["two"] = DexFeatureCache.scanFeature("two") { mapOf("name" to "value") }
+            assertFalse(DexFeatureCache.allMissing(targets, batch))
+            batch["two"] = ScanResult.Missing
+            assertTrue(DexFeatureCache.allMissing(targets, batch))
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun bridgeInitializationAndCloseFailuresInvalidateTheWholeBatch() {
+        val targets = setOf("one", "two")
+        for (failOnOpen in listOf(true, false)) {
+            val results = DexFeatureCache.scanBatch(targets) {
+                if (failOnOpen) throw UnsatisfiedLinkError()
+                AutoCloseable { throw IOException() }.use {
+                    targets.associateWith { ScanResult.Missing }
+                }
+            }
+            assertEquals(targets.associateWith { ScanResult.Failed }, results)
+            assertFalse(DexFeatureCache.allMissing(targets, results))
+        }
+    }
+
+    @Test
+    fun onePropertiesReadPerRegistrationAndNoneForMemoryHits() {
+        var reads = 0
+        fun registration() = DexFeatureCache.AppCache(File("unused")) {
+            reads++
+            Properties().apply { for (index in 1..3) setProperty("feature$index", "missing") }
+        }
+        repeat(2) {
+            val cache = registration()
+            for (index in 1..3) assertEquals(false, cache.read("feature$index")?.ready)
+        }
+        assertEquals(1, reads)
+    }
+
+    @Test
+    fun failedStoreLeavesNoTemporaryFile() {
+        val directory = Files.createTempDirectory("pic-store").toFile()
+        try {
+            val properties = Properties().apply { put("broken", Any()) }
+            val destination = File(directory, "cache")
+            assertTrue(runCatching { destination.storeAtomically(properties) }.isFailure)
+            assertTrue(directory.listFiles().orEmpty().isEmpty())
+        } finally {
+            directory.deleteRecursively()
         }
     }
 
@@ -250,6 +335,27 @@ class CrashGuardAndDexFeatureCacheTest {
             assertEquals(1, missingScanCalls)
         } finally {
             tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun oneRegistrationSharesApkAndSplitMetadataUntilTheNextRegistration() {
+        val directory = Files.createTempDirectory("pic-apk").toFile()
+        try {
+            val apk = File(directory, "base.apk").apply { writeText("base") }
+            val split = File(directory, "split.apk").apply { writeText("split") }
+            val target = DexFeatureCache.AppTargetInfo(apk.path, splitSourceDirs = listOf(split.path))
+            val registration = DexFeatureCache.Registration(target, null)
+            val signature = target.snapshot.signature
+            assertTrue(registration.key("first").endsWith(signature))
+            split.appendText("changed")
+            assertTrue(registration.key("second").endsWith(signature))
+            assertNotEquals(signature, target.copy().snapshot.signature)
+            apk.appendText("changed")
+            assertTrue(registration.key("third").endsWith(signature))
+            assertNotEquals(registration.key("third"), DexFeatureCache.Registration(target.copy(), null).key("third"))
+        } finally {
+            directory.deleteRecursively()
         }
     }
 

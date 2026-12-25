@@ -30,6 +30,7 @@ class CrashGuardTest {
         previousHadPendingStrike = attempt.previousHadPendingStrike,
         exitRecord = reason?.let { CrashGuard.ExitRecord(attempt.previousPid, it, timestamp, importance) },
         nowMs = nowMs,
+        attemptAllowed = attempt.allowed,
     )
 
     @Test
@@ -81,7 +82,9 @@ class CrashGuardTest {
                 assertEquals(pid <= 3, attempt.allowed)
                 val result = reconcile(attempt, pid, reason, IMPORTANCE_VISIBLE)
                 assertEquals(minOf(pid, 3), result.state.strikes)
-                assertEquals(pid >= 3, result.blocked)
+                assertEquals(pid >= 3, result.state.disabled)
+                assertEquals(pid >= 4, result.blocked)
+                assertEquals(!attempt.allowed, attempt.blocked)
                 assertFalse(result.unblocked)
             }
         }
@@ -209,7 +212,7 @@ class CrashGuardTest {
         val blocked = CrashGuard.State(33, "host", 3, true, 10, 3, 3000, 2500)
         fun evaluate(version: Int = 33, host: String = "host", epoch: Long = 10L) =
             CrashGuard.evaluateReconcileExit(
-                blocked, version, host, epoch, currentPid = 4, previousPid = 3,
+                blocked, version, host, epoch, currentPid = 4, previousPid = 3, attemptAllowed = false,
                 previousHadPendingStrike = true,
                 exitRecord = CrashGuard.ExitRecord(2, ApplicationExitInfo.REASON_OTHER, 3500),
             )
@@ -231,5 +234,66 @@ class CrashGuardTest {
         assertEquals(0, next.previousPid)
         assertEquals(0L, next.previousAttemptAtMs)
         assertEquals(CrashGuard.State(33, "host", 2, false, 7, 5, 5000), CrashGuard.readState(file))
+    }
+
+    @Test
+    fun persistenceIsRequiredForBothStartingAndReportingHealth() {
+        val parentFile = folder.newFile("not-a-directory")
+        for (bad in listOf(null, File(parentFile, "state"), folder.newFolder("state-directory"))) {
+            val attempt = CrashGuard.beginAttemptDetailed(bad, "host", 33, pid = 7)
+            assertFalse(attempt.persisted)
+            assertFalse(attempt.allowed)
+            assertTrue(attempt.blocked)
+            assertFalse(CrashGuard.markHealthy(bad, "host", 33))
+        }
+        // ロックと読み込みの後、保存先にディレクトリを返して置換だけを失敗させる。
+        val directory = folder.newFolder("rename-fails")
+        val failingDestination = object : File(folder.root, "write-fails") {
+            override fun getAbsoluteFile(): File = directory
+        }
+        val attempt = CrashGuard.beginAttemptDetailed(failingDestination, "host", 33, pid = 7)
+        assertFalse(attempt.persisted)
+        assertFalse(attempt.allowed)
+        assertFalse(CrashGuard.writeState(directory, CrashGuard.State()))
+        assertTrue(folder.root.listFiles().orEmpty().none { it.name.endsWith(".tmp") })
+        assertTrue(begin(1, epoch = 5).persisted)
+        assertFalse(CrashGuard.markHealthy(file, "host", 33, resetEpoch = 4))
+        assertFalse(CrashGuard.markHealthy(file, "host", 32))
+        assertEquals(1, CrashGuard.readCurrentStrikes(file))
+        assertTrue(CrashGuard.markHealthy(file, "host", 33, resetEpoch = 5))
+        assertEquals(0, CrashGuard.readCurrentStrikes(file))
+    }
+
+    @Test
+    fun reusedPidRequiresStartTimeAndAnAttemptInThisProcess() {
+        fun attempt(start: Long) = CrashGuard.beginAttemptDetailed(
+            file, "host", 33, pid = 123, nowMs = 1000L + start, processStartMs = start,
+        )
+        // 再起動前のファイルに同じ PID と経過時間があっても、今回の試行を計上する。
+        assertTrue(CrashGuard.writeState(file, CrashGuard.State(
+            moduleVersion = 33, hostSignature = "host", strikes = 1, lastPid = 123,
+            lastAttemptAtMs = 990L, lastProcessStartMs = 10L,
+        )))
+        assertEquals(2, attempt(10).state.strikes)
+        assertTrue(attempt(10).sameProcess)
+        val third = attempt(20)
+        assertFalse(third.sameProcess)
+        assertEquals(3, third.state.strikes)
+        assertTrue(third.state.disabled)
+        assertFalse(third.blocked)
+        assertFalse(attempt(20).blocked)
+        assertTrue(attempt(30).blocked)
+    }
+
+    @Test
+    fun missingRemoteEpochUsesThePersistedEpochForTheBlockedReport() {
+        begin(1, epoch = 100L)
+        begin(2)
+        begin(3)
+        val blocked = CrashGuard.beginAttemptDetailed(file, "host", 33, resetEpoch = null, pid = 4)
+        assertTrue(blocked.blocked)
+        val host = GuardStatusStore.HOST_SYSTEM_SERVER
+        val entry = GuardStatusStore.Entry(host, host, blocked.blocked, 3, 33, blocked.state.resetEpoch, 2000L)
+        assertEquals(listOf(host), GuardStatusStore.filterActiveBlockedHosts(listOf(entry), 33, 100L))
     }
 }

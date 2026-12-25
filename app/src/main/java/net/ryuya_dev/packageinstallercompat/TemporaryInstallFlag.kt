@@ -11,7 +11,7 @@ internal class TemporaryInstallFlag(
         require(Integer.bitCount(mask) == 1)
     }
 
-    /** The install request owns its args. Leave unrelated framework flags intact. */
+    /** 要求ごとに独立した引数のうち、この処理で追加したビットだけを復元する。 */
     fun addTo(request: Any): AutoCloseable? {
         val args = argsField.get(request) ?: return null
         val flags = flagsField.getInt(args)

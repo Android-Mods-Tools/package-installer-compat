@@ -5,6 +5,11 @@ import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.PendingOldHooks
 import io.github.libxposed.api.XposedInterface
 import java.lang.reflect.Proxy
+import io.github.libxposed.api.XposedModuleInterface.HotReloadingParam
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import org.junit.Assert.assertEquals
@@ -119,7 +124,7 @@ class HookEntryLifecycleTest {
 
         fun startAsync(task: () -> Unit) {
             start { complete ->
-                val outcome = runAsyncRegistration(executor, complete, { throw it }, task)
+                val outcome = runAsyncRegistration(executor, complete, { throw it }, task = task)
                 assertEquals(RegistrationOutcome.ASYNC_PENDING, outcome)
                 outcome
             }
@@ -234,13 +239,137 @@ class HookEntryLifecycleTest {
     }
 
     @Test
-    fun asyncExceptionStillFinalizesAndReachesTheWorker() {
+    fun asyncExceptionIsIsolatedAndStillFinalizes() {
         val reload = Reload()
-        val failure = IllegalStateException("解析失敗")
-        reload.startAsync { throw failure }
-        val thrown = assertThrows(IllegalStateException::class.java) { reload.runNext() }
-        assertSame(failure, thrown)
+        reload.startAsync { error("解析失敗") }
+        reload.runNext()
         reload.assertFinalizedOnce()
+    }
+
+    @Test
+    fun realWorkerSurvivesTaskAndCompletionFailures() {
+        val errors = mutableListOf<String>()
+        val uncaught = mutableListOf<Throwable>()
+        val threads = mutableListOf<Thread>()
+        val executor = ThreadPoolExecutor(1, 1, 1L, TimeUnit.SECONDS, LinkedBlockingQueue()) { runnable ->
+            Thread(runnable).apply { setUncaughtExceptionHandler { _, error -> uncaught.add(error) } }
+        }
+        try {
+            val outcome = runAsyncRegistration(
+                executor,
+                onComplete = { error("完了") },
+                onSubmitFailure = { errors.add("投入") },
+                onExecutionFailure = { errors.add(it.message!!) },
+                onCompletionFailure = { errors.add(it.message!!) },
+            ) {
+                threads.add(Thread.currentThread())
+                throw UnsatisfiedLinkError("解析")
+            }
+            assertEquals(RegistrationOutcome.ASYNC_PENDING, outcome)
+            executor.execute { threads.add(Thread.currentThread()) }
+            executor.shutdown()
+            assertTrue(executor.awaitTermination(3, TimeUnit.SECONDS))
+            assertTrue(uncaught.isEmpty())
+            assertSame(threads[0], threads[1])
+            assertEquals(listOf("解析", "完了"), errors)
+        } finally {
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun fatalVmFailuresRemainFatalAfterCompletion() {
+        val executor = Executor { it.run() }
+        var completed = false
+        assertThrows(OutOfMemoryError::class.java) {
+            runAsyncRegistration(executor, { completed = true }, {}) { throw OutOfMemoryError() }
+        }
+        assertTrue(completed)
+    }
+
+    private class ReloadHost {
+        val entry = HookEntry()
+        val loader = javaClass.classLoader
+        val workers = field("workers").get(entry) as RegistrationWorkers
+        val gate = field("hotReloadGate").get(entry) as HotReloadGate
+        var saved: Any? = null
+
+        init {
+            field("registrationLoader").set(entry, loader)
+        }
+
+        private fun field(name: String) = HookEntry::class.java.getDeclaredField(name).apply { isAccessible = true }
+
+        fun retire(): Boolean {
+            saved = null
+            val param = Proxy.newProxyInstance(loader, arrayOf(HotReloadingParam::class.java)) { _, method, args ->
+                check(method.name == "setSavedInstanceState")
+                saved = args[0]
+                null
+            } as HotReloadingParam
+            return entry.onHotReloading(param)
+        }
+    }
+
+    @Test
+    fun hotReloadStopsBothWorkersAndRejectsAllFurtherSubmissions() {
+        val host = ReloadHost()
+        val workers = host.workers
+        val started = CountDownLatch(2)
+        val stop = CountDownLatch(1)
+        val pending = CountDownLatch(1)
+        val running: () -> Unit = {
+            started.countDown()
+            try { stop.await() } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
+        }
+        try {
+            workers.schedule(0, task = running)
+            workers.execute(running)
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            workers.schedule(60_000L) { pending.countDown() }
+            workers.execute { pending.countDown() }
+            assertTrue(host.retire())
+            assertTrue(workers.terminated)
+            assertSame(host.loader, (host.saved as List<*>).first())
+            assertEquals(1L, pending.count)
+            assertFalse(workers.schedule(0L) { pending.countDown() })
+            assertThrows(RejectedExecutionException::class.java) { workers.execute {} }
+        } finally {
+            stop.countDown()
+            host.retire()
+        }
+    }
+
+    @Test
+    fun timeoutRefusesReloadUntilUninterruptibleWorkerActuallyExits() {
+        val host = ReloadHost()
+        val gate = host.gate
+        val workers = host.workers
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val finished = CountDownLatch(1)
+        var published = false
+        workers.execute {
+            started.countDown()
+            while (release.count != 0L) {
+                try { release.await() } catch (_: InterruptedException) { continue }
+            }
+            gate.runOrBypass({}, { published = true })
+            finished.countDown()
+        }
+        try {
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            assertFalse(host.retire())
+            assertFalse(gate.isFullyRetired)
+            assertFalse(workers.schedule(0) { published = true })
+        } finally {
+            release.countDown()
+        }
+        assertTrue(finished.await(3, TimeUnit.SECONDS))
+        assertTrue(host.retire())
+        assertSame(host.loader, (host.saved as List<*>).first())
+        assertTrue(workers.terminated)
+        assertFalse(published)
     }
 
     @Test

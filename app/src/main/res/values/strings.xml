@@ -3,6 +3,9 @@
     <string name="description">Explain install errors and allow signature changes or downgrades for all apps.</string>
     <string name="allow_old_sdk">Allow low target SDK installs</string>
     <string name="low_target_detail">Allows APKs rejected only because their target SDK is too old.</string>
+    <string name="connection_loading">Connecting and loading settings…</string>
+    <string name="connection_read_failed">Could not load settings. Tap to retry.</string>
+    <string name="connection_sync_failed">Settings are out of sync. Changes are disabled. Reconnect to the framework to reload settings.</string>
     <string name="connection_required">Not connected. Settings cannot be changed. Enable this module for Android System, Package Installer, Galaxy Store, and Play Store in Vector, then reload the framework once.</string>
     <string name="confirm_global_title">Enable for all apps?</string>
     <string name="confirm_signature">This allows updates signed with a different certificate for every app. Confirm before changing the device-wide install policy.</string>
@@ -27,7 +30,7 @@
     <string name="error_apk_signature_title">APK signature is invalid</string>
     <string name="error_apk_signature_detail">The APK signature is missing, invalid, or inconsistent. Check the APK file.</string>
     <string name="error_downgrade_title">Older app version</string>
-    <string name="error_downgrade_detail">The APK has a lower version code than the installed app.</string>
+    <string name="error_downgrade_detail">The version code or the revision code of the base APK or a split APK is lower than the installed one.</string>
     <string name="error_permission_downgrade_title">Permission model downgrade</string>
     <string name="error_permission_downgrade_detail">The APK targets an older permission model than the installed app.</string>
     <string name="error_sandbox_downgrade_title">Sandbox version downgrade</string>
@@ -58,6 +61,8 @@
     <string name="error_provider_detail">Another app already uses a provider authority declared by this APK.</string>
     <string name="error_restricted_title">Installation restricted</string>
     <string name="error_restricted_detail">A user or administrator policy prevents this installation.</string>
+    <string name="error_invalid_uri_title">Invalid APK location</string>
+    <string name="error_invalid_uri_detail">The installer could not use the URI for the APK. Select the file again or check its location.</string>
     <string name="error_invalid_title">APK is invalid</string>
     <string name="error_invalid_detail">The APK could not be parsed or is damaged. Check the file and its source.</string>
     <string name="error_unknown_title">Could not install app</string>

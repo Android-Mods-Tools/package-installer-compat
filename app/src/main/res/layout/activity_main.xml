@@ -32,7 +32,7 @@
                 android:textAppearance="?attr/textAppearanceHeadlineMedium"
                 android:textColor="?attr/colorOnSurface" />
 
-            <!-- Connection status first, so setup problems are visible before the switches. -->
+            <!-- 設定の前に接続状態を表示し、操作できない原因を確認できるようにする。 -->
             <com.google.android.material.card.MaterialCardView
                 android:id="@+id/status_card"
                 style="@style/Widget.Material3.CardView.Filled"

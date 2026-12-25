@@ -18,6 +18,7 @@ internal object GuardStatusStore {
     const val STATUS_HEALTHY = "healthy"
 
     private const val PREFS_NAME = "crash_guard_status"
+    private const val RESET_EPOCH = "reset_epoch"
     private const val ENTRY_PREFIX = "entry."
     private const val MAX_STORED_ENTRIES = 32
 
@@ -110,9 +111,13 @@ internal object GuardStatusStore {
         val safeProcess = CrashGuard.sanitizeProcessName(processName.ifBlank { host })
         val key = "$ENTRY_PREFIX$host.$safeProcess"
         val prefs = preferences(context)
+        if (resetEpoch < prefs.getLong(RESET_EPOCH, 0L)) return false
+        val previous = prefs.getString(key, null)?.let(::decodeEntry)
+        if (previous != null && (previous.moduleVersion > moduleVersion ||
+                previous.moduleVersion == moduleVersion && previous.resetEpoch > resetEpoch)) return false
         val edit = prefs.edit()
         if (prefs.all.size >= MAX_STORED_ENTRIES && !prefs.contains(key)) {
-            edit.clear()
+            prefs.all.keys.filter { it.startsWith(ENTRY_PREFIX) }.forEach { edit.remove(it) }
         }
         val entry = Entry(
             host = host,
@@ -136,11 +141,20 @@ internal object GuardStatusStore {
         val prefs = preferences(context)
         val entries = prefs.all.values
             .mapNotNull { value -> (value as? String)?.let(::decodeEntry) }
-        return filterActiveBlockedHosts(entries, currentModuleVersion, currentResetEpoch)
+        return filterActiveBlockedHosts(entries, currentModuleVersion, maxOf(currentResetEpoch, prefs.getLong(RESET_EPOCH, 0L)))
     }
 
-    /** 手動リセット時に保存済みのクラッシュ保護ブロック表示をクリアする。 */
+    /** リモート設定を読めない再接続中も、解除済みの古い報告を再表示しない。 */
     @Synchronized
-    fun clearAll(context: Context): Boolean =
-        preferences(context).edit().clear().commit()
+    fun recordReset(context: Context, epoch: Long): Boolean {
+        val prefs = preferences(context)
+        if (epoch <= prefs.getLong(RESET_EPOCH, 0L)) return true
+        val edit = prefs.edit().putLong(RESET_EPOCH, epoch)
+        for ((key, value) in prefs.all) {
+            if (key.startsWith(ENTRY_PREFIX) && value is String && (decodeEntry(value)?.resetEpoch ?: 0L) < epoch) {
+                edit.remove(key)
+            }
+        }
+        return edit.commit()
+    }
 }

@@ -13,6 +13,18 @@ class InstallErrorReasonTest {
         assertEquals(InstallErrorReason.NEWER_ANDROID_REQUIRED, InstallErrorReason.fromLegacyCode(-12))
     }
 
+    @Test fun missingCodeIsNotAnInternalErrorAndInvalidUriIsNotAnInvalidApk() {
+        assertEquals(InstallErrorReason.UNKNOWN, InstallErrorReason.fromLegacyCode(null))
+        assertEquals(InstallErrorReason.INTERNAL, InstallErrorReason.fromLegacyCode(-110))
+        assertEquals(InstallErrorReason.INVALID_URI, InstallErrorReason.fromLegacyCode(-3))
+        assertEquals(InstallErrorReason.INVALID_APK, InstallErrorReason.fromLegacyCode(-2))
+        assertEquals(R.string.error_downgrade_detail, InstallErrorReason.fromLegacyCode(-25).detail)
+        for ((locale, revision) in mapOf("values" to "revision", "values-ja" to "リビジョン")) {
+            val xml = java.io.File("src/main/res/$locale/strings.xml").readLines()
+            assertEquals(true, xml.single { "error_downgrade_detail" in it }.contains(revision))
+        }
+    }
+
     @Test fun allDeviceInstallAndParseCodesHaveAnExplanation() {
         for (code in (-29..-1) + (-131..-100)) {
             assertNotEquals("Code $code", InstallErrorReason.UNKNOWN,
