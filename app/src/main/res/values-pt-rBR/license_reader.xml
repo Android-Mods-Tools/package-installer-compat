@@ -1,0 +1,7 @@
+<resources>
+    <string name="license_reader_back">Voltar</string>
+    <string name="license_reader_error">Não foi possível carregar esta licença.</string>
+    <string name="licenses">Licenças de código aberto</string>
+    <string name="license_reader_application">Licença do aplicativo</string>
+    <string name="license_reader_notices">Avisos de terceiros</string>
+</resources>

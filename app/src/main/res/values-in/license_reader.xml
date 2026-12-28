@@ -1,0 +1,7 @@
+<resources>
+    <string name="license_reader_back">Kembali</string>
+    <string name="license_reader_error">Tidak dapat memuat lisensi ini.</string>
+    <string name="licenses">Lisensi sumber terbuka</string>
+    <string name="license_reader_application">Lisensi aplikasi</string>
+    <string name="license_reader_notices">Pemberitahuan pihak ketiga</string>
+</resources>
