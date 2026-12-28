@@ -1,12 +1,12 @@
 # Package Installer Compatibility
 
-日本語 · [English](README.en.md)
+日本語 · [English](README.en.md) · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 インストールに関する制限をアプリ画面のスイッチで切り替える Vector モジュールです。ファイルマネージャー、ストア、ADB などからのインストールに適用します。
 
 ## 導入と更新
 
-v0.2.33 は Android 15（API 35）以降の `arm64-v8a` 端末専用です。root 環境と libxposed API 102 対応の Vector が必要です。
+Android 15（API 35）以降の `arm64-v8a` 端末専用です。root 環境と libxposed API 102 対応の Vector が必要です。
 
 1. [GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases) の署名済み APK または [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager) からインストール・更新できます。
 2. Vector でこのモジュールを有効にし、「Androidシステム」「パッケージインストーラー」「Galaxy Store」「Google Play ストア」を適用範囲に含めます。初回だけフレームワークを再読み込みしてください。
@@ -30,8 +30,23 @@ v0.2.33 は Android 15（API 35）以降の `arm64-v8a` 端末専用です。roo
 
 - **解析結果の再利用** — パッケージインストーラー、Google Play ストア、Galaxy Store のフック先を機能別に調べ、対象 APK・OS ビルド・モジュールのバージョンに応じて結果を保存します。一時的な解析エラーは「未検出」として保存しません。
 - **システム解析** — このアプリが `services.jar` を解析し、設定を通じて結果を Android システム（`system_server`）と共有するため、起動ごとの再解析を省けます。OS や対象アプリの更新後は、このアプリを一度開いてキャッシュを更新してください。
-- **保護状態の確認** — 起動に連続して失敗すると、該当するホストのフックだけを自動停止します。アプリの「クラッシュ保護」には、停止中のホスト（`system_server`、パッケージインストーラー、Google Play ストア、Galaxy Store）の名前が表示されます。ホストごとの状態は Direct Boot に対応したデバイス暗号化（DE）ストレージに保存されます。
+- **保護状態の確認** — 起動に連続して失敗すると、該当するホストのフックだけを自動停止します。`ApplicationExitInfo` により通常のプロセス終了を誤検知しないよう判定します。アプリの「クラッシュ保護」には、停止中のホスト（`system_server`、パッケージインストーラー、Google Play ストア、Galaxy Store）の名前が表示されます。ホストごとの状態は Direct Boot に対応したデバイス暗号化（DE）ストレージに保存されます。
 - **解除方法** — モジュール、OS ビルド、対象 APK のいずれかが更新されると、該当するブロックは自動で解除されます。「クラッシュ保護を解除」で全ホストのブロックを手動で解除することもできます。解除後は対象アプリを再起動してください。`system_server` の場合は端末を再起動します。
+
+## 対応言語
+
+アプリは全 10 言語に対応しています。Android 13 以降の OS「アプリの言語」設定（`android:localeConfig`）からアプリ単体の表示言語を切り替えられます。
+
+- 日本語（`ja`）
+- English（`en`）
+- 한국어（`ko`）
+- 简体中文（`zh-CN`）
+- 繁體中文（`zh-TW`）
+- Русский（`ru`）
+- Português (Brasil)（`pt-BR`）
+- Bahasa Indonesia（`id`）
+- Türkçe（`tr`）
+- Español（`es`）
 
 ## 外観とライセンス
 
@@ -45,6 +60,6 @@ v0.2.33 は Android 15（API 35）以降の `arm64-v8a` 端末専用です。roo
 
 JDK 27、Android SDK 37.2、Build Tools 37.0.0 を使用します。SDK 設定は `minSdk 35`、`targetSdk 37`、`compileSdk 37.2` です。
 
-リリース APK は `arm64-v8a` のみを対象とし、翻訳リソースを日本語・英語（`ja`・`en`）に限定しています。R8 によるコード縮小とリソース縮小を有効にし、不要なメタデータを除外しています。JNI ライブラリは APK から直接読み込めるよう非圧縮で格納します（`useLegacyPackaging = false`）。
+リリース APK は `arm64-v8a` のみを対象とし、対応 10 言語（`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`）の翻訳リソースのみを保持して依存ライブラリの不要な翻訳を除外しています。R8 によるコード縮小とリソース縮小を有効にし、不要なメタデータを除外しています。JNI ライブラリは APK から直接読み込めるよう非圧縮で格納します（`useLegacyPackaging = false`）。
 
 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` で検証し、`bash tools/build-release.sh` で署名済み APK を作成します。詳細は[開発ノート](docs/development.md)を参照してください。

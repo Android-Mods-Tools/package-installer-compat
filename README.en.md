@@ -1,12 +1,12 @@
 # Package Installer Compatibility
 
-[日本語](README.md) · English
+[日本語](README.md) · English · [한국어](docs/README.ko.md) · [简体中文](docs/README.zh-CN.md) · [繁體中文](docs/README.zh-TW.md) · [Русский](docs/README.ru.md) · [Português (Brasil)](docs/README.pt-BR.md) · [Bahasa Indonesia](docs/README.id.md) · [Türkçe](docs/README.tr.md) · [Español](docs/README.es.md)
 
 A Vector module with in-app switches for installation compatibility. It applies to installs through file managers, stores, and ADB.
 
 ## Installation and updates
 
-v0.2.33 supports only `arm64-v8a` devices running Android 15 (API 35) or later. It requires root and a Vector build supporting libxposed API 102.
+Supports only `arm64-v8a` devices running Android 15 (API 35) or later. It requires root and a Vector build supporting libxposed API 102.
 
 1. Install or update the module using the signed APK from [GitHub Releases](https://github.com/Android-Mods-Tools/package-installer-compat/releases) or through [Android Mods Manager](https://github.com/Android-Mods-Tools/AndroidModsManager).
 2. Enable the module in Vector for **Android System**, **Package Installer**, **Galaxy Store**, and **Google Play Store**. Reload the framework once during initial setup.
@@ -30,8 +30,23 @@ System apps, shared UIDs, APEX packages, and other unsupported structures remain
 
 - **Cached results** — The module resolves hook targets for Package Installer, Google Play Store, and Galaxy Store per feature and caches the results by target APK, OS build, and module version. Temporary scan errors are never cached as missing targets.
 - **System scanning** — The module app scans `services.jar` and shares the results with Android System (`system_server`) through preferences to avoid rescanning on every boot. After updating the OS or a target app, open the module app once to refresh the cache.
-- **Protection status** — Repeated startup failures automatically pause hooks only for the affected host. **Crash protection** in the app lists the names of any hosts with paused hooks (`system_server`, Package Installer, Google Play Store, or Galaxy Store). Each host’s status is saved in device-encrypted (DE) storage for Direct Boot support.
+- **Protection status** — Repeated startup failures automatically pause hooks only for the affected host. It checks `ApplicationExitInfo` so benign process exits are not mistakenly counted as crashes. **Crash protection** in the app lists the names of any hosts with paused hooks (`system_server`, Package Installer, Google Play Store, or Galaxy Store). Each host's status is saved in device-encrypted (DE) storage for Direct Boot support.
 - **Resetting protection** — Updating the module, OS build, or target APK automatically clears the corresponding block. Select **Reset crash protection** to clear blocks for all hosts manually. Restart the affected apps after a reset. For `system_server`, reboot the device.
+
+## Supported languages
+
+The app supports all 10 languages and integrates with Android 13+ per-app language settings (`android:localeConfig`):
+
+- 日本語 (`ja`)
+- English (`en`)
+- 한국어 (`ko`)
+- 简体中文 (`zh-CN`)
+- 繁體中文 (`zh-TW`)
+- Русский (`ru`)
+- Português (Brasil) (`pt-BR`)
+- Bahasa Indonesia (`id`)
+- Türkçe (`tr`)
+- Español (`es`)
 
 ## Appearance and licenses
 
@@ -45,6 +60,6 @@ The full-screen license view groups the app and libraries separately. Search by 
 
 Use JDK 27, Android SDK 37.2, and Build Tools 37.0.0. The SDK settings are `minSdk 35`, `targetSdk 37`, and `compileSdk 37.2`.
 
-The release APK targets only `arm64-v8a` and keeps only Japanese and English translations (`ja` and `en`). The build enables R8 code shrinking and resource shrinking and excludes unnecessary metadata. JNI libraries are stored uncompressed for direct loading from the APK (`useLegacyPackaging = false`).
+The release APK targets only `arm64-v8a` and keeps only the 10 supported locales (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) to exclude unused dependency translations. The build enables R8 code shrinking and resource shrinking and excludes unnecessary metadata. JNI libraries are stored uncompressed for direct loading from the APK (`useLegacyPackaging = false`).
 
 Verify with `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` and build the signed APK with `bash tools/build-release.sh`. See the [development notes](docs/development.md).
