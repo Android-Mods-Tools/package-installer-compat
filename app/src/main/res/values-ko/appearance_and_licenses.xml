@@ -1,0 +1,13 @@
+<resources>
+    <string name="material_you_description">배경화면 색상에 맞춰 앱 테마 색상을 적용합니다(끄면 기본 블루 테마 사용)</string>
+    <string name="material_you_unavailable">이 기기에서는 지원되지 않아 기본 블루 테마를 사용합니다</string>
+    <string name="catalog_app">이 앱</string>
+    <string name="catalog_libraries">오픈소스 라이브러리</string>
+    <string name="catalog_summary">이 앱 및 사용된 라이브러리(%1$d개)</string>
+    <string name="catalog_search">이름, 라이선스 또는 ID로 검색</string>
+    <string name="catalog_empty">일치하는 항목이 없습니다</string>
+    <string name="catalog_copied">복사됨</string>
+    <string name="catalog_body">라이선스 전문</string>
+    <string name="catalog_notice">저작권 및 고지</string>
+    <string name="catalog_reference">참조 전용 · 앱에 미포함</string>
+</resources>

@@ -1,0 +1,7 @@
+<resources>
+    <string name="license_reader_back">返回</string>
+    <string name="license_reader_error">无法加载此许可文件。</string>
+    <string name="licenses">开源许可</string>
+    <string name="license_reader_application">应用许可协议</string>
+    <string name="license_reader_notices">第三方声明</string>
+</resources>

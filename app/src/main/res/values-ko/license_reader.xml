@@ -1,0 +1,7 @@
+<resources>
+    <string name="license_reader_back">뒤로</string>
+    <string name="license_reader_error">이 라이선스를 불러올 수 없습니다.</string>
+    <string name="licenses">오픈소스 라이선스</string>
+    <string name="license_reader_application">앱 라이선스</string>
+    <string name="license_reader_notices">제3자 고지 사항</string>
+</resources>
