@@ -63,3 +63,9 @@ JDK 27、Android SDK 37.2、Build Tools 37.0.0 を使用します。SDK 設定�
 リリース APK は `arm64-v8a` のみを対象とし、対応 10 言語（`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`）の翻訳リソースのみを保持して依存ライブラリの不要な翻訳を除外しています。R8 によるコード縮小とリソース縮小を有効にし、不要なメタデータを除外しています。JNI ライブラリは APK から直接読み込めるよう非圧縮で格納します（`useLegacyPackaging = false`）。
 
 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` で検証し、`bash tools/build-release.sh` で署名済み APK を作成します。詳細は[開発ノート](docs/development.md)を参照してください。
+
+## 開発を応援する
+
+このプロジェクトが役に立ったら、[GitHub Sponsors](https://github.com/sponsors/ryuya0124) で開発を応援していただけるとうれしいです。
+
+[![開発を応援する](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

@@ -63,3 +63,9 @@ Utiliza JDK 27, Android SDK 37.2 e Build Tools 37.0.0. As configurações de SDK
 O APK de lançamento tem como alvo apenas `arm64-v8a` e mantém somente os 10 idiomas suportados (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) para excluir traduções não utilizadas de dependências. A compilação ativa redução de código e recursos com R8, remove metadados desnecessários e armazena bibliotecas JNI sem compressão para carregamento direto a partir do APK (`useLegacyPackaging = false`).
 
 Verifique com `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` e gere o APK assinado com `bash tools/build-release.sh`. Consulte as [notas de desenvolvimento](development.md).
+
+## Apoie o desenvolvimento
+
+Se este projeto é útil para você, considere apoiar meu trabalho pelo [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Apoie o desenvolvimento](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

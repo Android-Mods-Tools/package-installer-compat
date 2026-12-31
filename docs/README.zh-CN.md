@@ -63,3 +63,9 @@
 发布版 APK 仅包含 `arm64-v8a`，并仅保留支持的 10 种语言资源（`en`、`ja`、`ko`、`zh-rCN`、`zh-rTW`、`ru`、`pt-rBR`、`in`、`tr`、`es`）以剔除依赖库的多余翻译。构建启用了 R8 代码与资源缩减并排除了无用元数据，JNI 库以未压缩方式打包以便从 APK 直接加载（`useLegacyPackaging = false`）。
 
 使用 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` 进行验证，使用 `bash tools/build-release.sh` 构建签名 APK。详情请参阅[开发笔记](development.md)。
+
+## 支持开发
+
+如果这个项目对你有帮助，欢迎通过 [GitHub Sponsors](https://github.com/sponsors/ryuya0124) 支持我的开发工作。
+
+[![支持开发](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

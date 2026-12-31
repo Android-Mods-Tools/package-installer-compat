@@ -63,3 +63,9 @@ Use JDK 27, Android SDK 37.2, and Build Tools 37.0.0. The SDK settings are `minS
 The release APK targets only `arm64-v8a` and keeps only the 10 supported locales (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) to exclude unused dependency translations. The build enables R8 code shrinking and resource shrinking and excludes unnecessary metadata. JNI libraries are stored uncompressed for direct loading from the APK (`useLegacyPackaging = false`).
 
 Verify with `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` and build the signed APK with `bash tools/build-release.sh`. See the [development notes](docs/development.md).
+
+## Support development
+
+If this project helps you, consider supporting my work on [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Support development](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

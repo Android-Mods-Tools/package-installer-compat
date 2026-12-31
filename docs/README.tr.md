@@ -63,3 +63,9 @@ JDK 27, Android SDK 37.2 ve Build Tools 37.0.0 kullanılır. SDK ayarları `minS
 Yayın APK'sı yalnızca `arm64-v8a` mimarisini hedefler ve bağımlılıklardaki gereksiz çevirileri dışlamak için yalnızca desteklenen 10 dili (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) korur. R8 kod ve kaynak küçültme etkindir, gereksiz meta veriler çıkarılır ve JNI kütüphaneleri APK'dan doğrudan yüklenebilmesi için sıkıştırılmadan paketlenir (`useLegacyPackaging = false`).
 
 Doğrulama için `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`, imzalı APK oluşturmak için `bash tools/build-release.sh` komutunu çalıştırın. Ayrıntılar için [geliştirme notlarına](development.md) bakın.
+
+## Geliştirmeye destek olun
+
+Bu projeyi yararlı bulduysanız çalışmalarıma [GitHub Sponsors](https://github.com/sponsors/ryuya0124) üzerinden destek olabilirsiniz.
+
+[![Geliştirmeye destek olun](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

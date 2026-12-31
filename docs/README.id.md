@@ -63,3 +63,9 @@ Menggunakan JDK 27, Android SDK 37.2, dan Build Tools 37.0.0. Konfigurasi SDK: `
 APK rilis hanya menargetkan `arm64-v8a` dan mempertahankan 10 lokal yang didukung (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) untuk membuang terjemahan dependensi yang tidak dipakai. Build mengaktifkan pengecilan kode dan sumber daya R8 serta mengecualikan metadata yang tidak perlu. Pustaka JNI disimpan tanpa kompresi agar dapat dimuat langsung dari APK (`useLegacyPackaging = false`).
 
 Verifikasi dengan `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease` dan bangun APK bertanda tangan dengan `bash tools/build-release.sh`. Lihat [catatan pengembangan](development.md).
+
+## Dukung pengembangan
+
+Jika proyek ini bermanfaat bagi Anda, Anda bisa mendukung pengembangannya melalui [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Dukung pengembangan](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

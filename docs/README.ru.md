@@ -63,3 +63,9 @@
 Релизный APK собирается только для `arm64-v8a` и сохраняет только 10 поддерживаемых локалей (`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`), исключая лишние переводы из зависимостей. Включены сжатие кода и ресурсов R8 и исключение лишних метаданных; библиотеки JNI хранятся без сжатия для прямой загрузки из APK (`useLegacyPackaging = false`).
 
 Проверка выполняется командой `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`, а сборка подписанного APK — `bash tools/build-release.sh`. Подробнее см. в [заметках разработчика](development.md).
+
+## Поддержать разработку
+
+Если этот проект вам полезен, вы можете поддержать мою работу через [GitHub Sponsors](https://github.com/sponsors/ryuya0124).
+
+[![Поддержать разработку](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)

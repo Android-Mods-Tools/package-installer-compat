@@ -63,3 +63,9 @@ JDK 27, Android SDK 37.2, Build Tools 37.0.0을 사용합니다. SDK 설정은 `
 릴리스 APK는 `arm64-v8a` 전용이며, 지원하는 10개 언어(`en`, `ja`, `ko`, `zh-rCN`, `zh-rTW`, `ru`, `pt-rBR`, `in`, `tr`, `es`) 리소스만 유지하여 의존 라이브러리의 불필요한 번역을 제외합니다. R8 코드 축소 및 리소스 축소를 활성화하고 불필요한 메타데이터를 제거했으며, JNI 라이브러리는 APK에서 직접 로드할 수 있도록 비압축으로 저장합니다(`useLegacyPackaging = false`).
 
 `./gradlew :app:testDebugUnitTest :app:lintRelease :app:assembleRelease`로 검증하고 `bash tools/build-release.sh`로 서명된 APK를 빌드합니다. 자세한 내용은 [개발 노트](development.md)를 참고하세요.
+
+## 개발 후원하기
+
+이 프로젝트가 도움이 되었다면 [GitHub Sponsors](https://github.com/sponsors/ryuya0124)를 통해 개발을 후원해 주세요.
+
+[![개발 후원하기](https://img.shields.io/badge/Sponsor-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white)](https://github.com/sponsors/ryuya0124)
