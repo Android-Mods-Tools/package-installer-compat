@@ -8,6 +8,7 @@ import android.os.Process
 import android.util.Log
 import io.github.libxposed.service.XposedService
 import java.io.File
+import java.lang.reflect.Modifier
 import java.util.Properties
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
@@ -36,6 +37,7 @@ internal object DexFeatureCache {
     // アプリプロセス向け機能キー
     const val FEATURE_GALAXY_STORE = "galaxy_store_precheck"
     const val FEATURE_PLAY_STORE = "play_store_cert_match"
+    const val FEATURE_PLAY_STORE_DELIVERY = "play_store_delivery_uri"
     const val FEATURE_INSTALLER_MODERN = "installer_modern_error_ui"
     const val FEATURE_INSTALLER_DIALOG = "installer_dialog_error_ui"
     const val FEATURE_INSTALLER_LEGACY = "installer_legacy_error_ui"
@@ -544,6 +546,27 @@ internal object DexFeatureCache {
             "method" to symbol.name,
             "fieldClass" to packageField.declaredClassName,
             "fieldName" to packageField.name,
+        )
+    }
+
+    /** Play Store の配信 URL (`/fdfe/delivery`) 構築メソッドを DexKit で探索する。 */
+    fun scanPlayStoreDeliveryUri(bridge: DexKitBridge): Map<String, String>? {
+        val symbol = bridge.findMethod {
+            matcher {
+                returnType = "android.net.Uri"
+                paramCount = 2
+                usingStrings(listOf("doc", "ot", "bvc", "ch", "dtok"), StringMatchType.Equals)
+            }
+        }.singleOrNull {
+            Modifier.isStatic(it.modifiers) &&
+                it.paramTypeNames.size == 2 &&
+                it.paramTypeNames[0] == "java.lang.String" &&
+                it.paramTypeNames[1] != "java.lang.String"
+        } ?: return null
+        return mapOf(
+            "class" to symbol.declaredClassName,
+            "method" to symbol.name,
+            "param1" to symbol.paramTypeNames[1],
         )
     }
 

@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -163,6 +164,7 @@ class HookEntry : XposedModule() {
     }
     private val preparingSignaturePackage = ThreadLocal<String>()
     private val preparingLowTargetRequest = ThreadLocal<Any>()
+    private val playStoreCertMismatches = PlayCertMismatchTracker()
     @Volatile private var systemServerProcess = false
     @Volatile private var preferences: SharedPreferences? = null
     @Volatile private var systemDexPrefs: SharedPreferences? = null
@@ -245,6 +247,7 @@ class HookEntry : XposedModule() {
                     hostPackageName,
                     hostVersionCode,
                     ArrayList(hostSplitSourceDirs),
+                    playStoreCertMismatches.snapshot(),
                 ),
             )
         }
@@ -293,6 +296,7 @@ class HookEntry : XposedModule() {
             hostPackageName = savedPkg
             hostVersionCode = savedVersionCode
             hostSplitSourceDirs = savedSplits
+            playStoreCertMismatches.restore(savedList?.getOrNull(7) as? Map<*, *>)
 
             registrationLoader = loader
             val target = DexFeatureCache.AppTargetInfo(
@@ -660,75 +664,160 @@ class HookEntry : XposedModule() {
         onAsyncComplete: (() -> Unit)? = null,
     ): RegistrationOutcome = registerGuardedApp(PLAY_STORE_PACKAGE, target, onAsyncComplete) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
-        val feature = DexFeatureCache.FEATURE_PLAY_STORE
-        fun install(bindings: Map<String, String>) {
-            val installed = installPlayStoreHook(loader, bindings, context)
-            if (installed) {
-                playStoreLoader = loader
-                scheduleHealthy(
-                    scopeKey = "play_store",
-                    delayMs = APP_HEALTHY_DELAY_MS,
-                    guardFile = guardFile,
-                    guardSignature = guardSig,
-                    resetEpoch = resetEpoch,
-                    host = PLAY_STORE_PACKAGE,
-                    processName = processName,
-                )
+        val scanners = linkedMapOf<String, (DexKitBridge) -> Map<String, String>?>(
+            DexFeatureCache.FEATURE_PLAY_STORE to DexFeatureCache::scanPlayStoreCertMatch,
+            DexFeatureCache.FEATURE_PLAY_STORE_DELIVERY to DexFeatureCache::scanPlayStoreDeliveryUri,
+        )
+        val results = mutableMapOf<String, ScanResult>()
+        val syncMethods = mutableListOf<Method>()
+        val missed = linkedMapOf<String, (DexKitBridge) -> Map<String, String>?>()
+
+        fun install(feature: String, bindings: Map<String, String>): Method? = when (feature) {
+            DexFeatureCache.FEATURE_PLAY_STORE -> installPlayStoreCertMatchHook(loader, bindings)
+            DexFeatureCache.FEATURE_PLAY_STORE_DELIVERY -> installPlayStoreDeliveryUriHook(loader, bindings)
+            else -> null
+        }
+
+        for ((feature, scanner) in scanners) {
+            catchNonFatal {
+                val cached = guard.registration.read(feature)
+                when {
+                    cached == null -> missed[feature] = scanner
+                    cached.ready -> install(feature, cached.bindings)?.let(syncMethods::add)
+                    else -> results[feature] = ScanResult.Missing
+                }
+            }.onFailure {
+                results[feature] = ScanResult.Failed
+                if (BuildConfig.DEBUG) Log.w(TAG, "Play Store hook unsupported: $feature", it)
             }
         }
 
-        val cached = guard.registration.read(feature)
-        if (cached != null) {
-            if (cached.ready) install(cached.bindings)
-            else markHealthy(guardFile, guardSig, resetEpoch, PLAY_STORE_PACKAGE, processName)
+        fun registered(methods: List<Method>) {
+            installAppDeopt("play_store", loader, methods, context)
+            playStoreLoader = loader
+            scheduleHealthy(
+                scopeKey = "play_store",
+                delayMs = APP_HEALTHY_DELAY_MS,
+                guardFile = guardFile,
+                guardSignature = guardSig,
+                resetEpoch = resetEpoch,
+                host = PLAY_STORE_PACKAGE,
+                processName = processName,
+            )
+        }
+
+        fun finishIfMissing() {
+            if (DexFeatureCache.allMissing(scanners.keys, results)) {
+                markHealthy(guardFile, guardSig, resetEpoch, PLAY_STORE_PACKAGE, processName)
+            }
+        }
+
+        val syncReady = syncMethods.isNotEmpty()
+        if (syncReady) registered(syncMethods)
+        if (missed.isEmpty()) {
+            if (!syncReady) finishIfMissing()
             return@registerGuardedApp RegistrationOutcome.COMPLETED
         }
-        runAsyncRegistration(
+        val outcome = runAsyncRegistration(
             executor = workers,
-            onComplete = guard.onAsyncComplete,
-            onSubmitFailure = { Log.w(TAG, "DEXKIT_SUBMIT_FAILED feature=$feature", it) },
+            onComplete = if (syncReady) null else guard.onAsyncComplete,
+            onSubmitFailure = { Log.w(TAG, "DEXKIT_SUBMIT_FAILED features=${missed.keys}", it) },
         ) {
             if (hotReloadGate.isRetired) return@runAsyncRegistration
-            val result = DexFeatureCache.resolveAppFeaturesBatch(
-                mapOf(feature to DexFeatureCache::scanPlayStoreCertMatch),
-                guard.registration, currentContext(), ::whileActive,
-            )[feature]
+            val batch = DexFeatureCache.resolveAppFeaturesBatch(
+                missed, guard.registration, currentContext(), ::whileActive,
+            )
             whileActive {
-                when (result) {
-                    is ScanResult.Found -> install(result.bindings)
-                    ScanResult.Missing -> markHealthy(guardFile, guardSig, resetEpoch, PLAY_STORE_PACKAGE, processName)
-                    else -> Unit
+                results.putAll(batch)
+                val methods = batch.mapNotNull { (feature, result) ->
+                    if (result !is ScanResult.Found) return@mapNotNull null
+                    catchNonFatal { install(feature, result.bindings) }.onFailure {
+                        if (BuildConfig.DEBUG) Log.w(TAG, "Play Store hook unsupported: $feature", it)
+                    }.getOrNull()
                 }
+                if (methods.isNotEmpty()) registered(syncMethods + methods)
+                else if (!syncReady) finishIfMissing()
             }
         }
+        if (syncReady) RegistrationOutcome.COMPLETED else outcome
     }
 
-    private fun installPlayStoreHook(
+    private fun installPlayStoreCertMatchHook(
         loader: ClassLoader,
         bindings: Map<String, String>,
-        context: Context? = null,
-    ): Boolean {
+    ): Method? {
         val (candidate, packageName) = resolvePlayCertificateMatchFromBindings(loader, bindings)
-            ?: return false
+            ?: return null
         packageName.isAccessible = true
         hook(candidate).setId("global-play-store-certificate-match")
             .setExceptionMode(ExceptionMode.PROTECTIVE)
             .intercept { chain ->
                 hotReloadGate.invoke(chain) {
                     val result = chain.proceed()
-                    if (result != false) return@invoke result
-                    val requested = if (allowsSignatureUpdate()) runCatching {
+                    val pkg = runCatching {
                         packageName.get(chain.thisObject) as? String
-                    }.getOrNull()?.takeIf { it.isNotBlank() } else null
-                    if (requested != null) {
-                        if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$requested")
+                    }.getOrNull()?.takeIf { it.isNotBlank() }
+                    val installedCerts = extractCertHashes(chain.getArg(0))
+                    if (result != false) {
+                        if (result == true) playStoreCertMismatches.recordMatch(pkg, installedCerts)
+                        return@invoke result
+                    }
+                    if (allowsSignatureUpdate() && pkg != null) {
+                        playStoreCertMismatches.recordMismatch(pkg, installedCerts)
+                        if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$pkg")
                         true
-                    } else result
+                    } else {
+                        playStoreCertMismatches.clear(pkg)
+                        result
+                    }
                 }
             }
-        installAppDeopt("play_store", loader, listOf(candidate), context)
         if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_READY ${candidate.declaringClass.name}.${candidate.name}")
-        return true
+        return candidate
+    }
+
+    private fun installPlayStoreDeliveryUriHook(
+        loader: ClassLoader,
+        bindings: Map<String, String>,
+    ): Method? {
+        val candidate = resolvePlayDeliveryUriFromBindings(loader, bindings) ?: return null
+        hook(candidate).setId("global-play-store-delivery-uri")
+            .setExceptionMode(ExceptionMode.PROTECTIVE)
+            .intercept { chain ->
+                hotReloadGate.invoke(chain) {
+                    val result = chain.proceed()
+                    val uri = result as? Uri ?: return@invoke result
+                    if (!allowsSignatureUpdate()) return@invoke result
+                    val doc = (chain.getArg(0) as? String)?.takeIf { it.isNotBlank() }
+                        ?: return@invoke result
+                    val certHash = runCatching { uri.getQueryParameter("ch") }.getOrNull()
+                        ?.takeIf { it.isNotBlank() } ?: return@invoke result
+                    if (!playStoreCertMismatches.shouldSanitizeDelivery(doc, certHash)) {
+                        return@invoke result
+                    }
+                    val sanitized = runCatching { sanitizePlayDeliveryUri(uri) }.getOrDefault(uri)
+                    if (BuildConfig.DEBUG && sanitized !== uri) {
+                        Log.i(TAG, "PLAY_STORE_DELIVERY_URI_SANITIZED package=$doc")
+                    }
+                    sanitized
+                }
+            }
+        if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_DELIVERY_URI_READY ${candidate.declaringClass.name}.${candidate.name}")
+        return candidate
+    }
+
+    private fun resolvePlayDeliveryUriFromBindings(
+        loader: ClassLoader,
+        bindings: Map<String, String>,
+    ): Method? {
+        val cls = bindings["class"] ?: return null
+        val methodName = bindings["method"] ?: return null
+        val param1 = bindings["param1"] ?: return null
+        return runCatching {
+            loader.loadClass(cls)
+                .getDeclaredMethod(methodName, String::class.java, loader.loadClass(param1))
+                .takeIf { validatePlayDeliveryUriMethod(it) }
+        }.getOrNull()
     }
 
     private fun validatePlayCertificateMatch(
