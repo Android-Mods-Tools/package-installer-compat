@@ -17,6 +17,8 @@
     <string name="signature_update_title">서명 변경</string>
     <string name="signature_update_enable">모든 앱의 서명 변경 허용</string>
     <string name="signature_update_none">일반 앱 업데이트 시 서명 인증서가 변경된 경우에 적용됩니다. 기본값은 꺼짐입니다.</string>
+    <string name="play_store_signature_update_enable">Play 스토어에서 다른 서명 업데이트 허용</string>
+    <string name="play_store_signature_update_detail">서명 변경 허용이 켜져 있을 때, Galaxy Store 버전 등 다른 서명으로 설치된 앱도 Google Play의 공식 패키지로 덮어쓰기 업데이트할 수 있게 합니다. 기본값은 꺼짐입니다.</string>
     <string name="downgrade_title">다운그레이드</string>
     <string name="downgrade_enable">모든 앱의 다운그레이드 허용</string>
     <string name="downgrade_none">일반 앱을 이전 버전으로 덮어쓸 때 적용됩니다. 기본값은 꺼짐입니다.</string>

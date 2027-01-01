@@ -17,6 +17,8 @@
     <string name="signature_update_title">簽章變更</string>
     <string name="signature_update_enable">允許所有應用程式變更簽章</string>
     <string name="signature_update_none">適用於一般應用程式更新時簽章憑證不同的情況。預設為關閉。</string>
+    <string name="play_store_signature_update_enable">允許在 Play 商店中進行跨簽章更新</string>
+    <string name="play_store_signature_update_detail">開啟簽章變更許可後，允許 Google Play 使用官方安裝套件覆寫更新以不同簽章安裝的應用程式（例如 Galaxy Store 版本）。預設為關閉。</string>
     <string name="downgrade_title">降級安裝</string>
     <string name="downgrade_enable">允許所有應用程式降級安裝</string>
     <string name="downgrade_none">適用於以較舊版本覆蓋一般應用程式的情況。預設為關閉。</string>

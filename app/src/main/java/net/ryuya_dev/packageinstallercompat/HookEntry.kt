@@ -453,6 +453,11 @@ class HookEntry : XposedModule() {
     private fun allowsSignatureUpdate(): Boolean =
         preference(Settings.GLOBAL_SIGNATURE_ENABLED, false, RemoteFlags.SIGNATURE)
 
+    /** Play ストアの異署名更新補助は、全体の署名変更許可と個別トグルの両方が有効なときだけ動作する。 */
+    private fun allowsPlayStoreSignatureUpdate(): Boolean =
+        allowsSignatureUpdate() &&
+            preference(Settings.PLAY_STORE_SIGNATURE_UPDATE, false, RemoteFlags.PLAY_STORE_SIGNATURE)
+
     private fun explainsInstallErrors(): Boolean =
         preference(Settings.EXPLAIN_INSTALL_ERRORS, true, RemoteFlags.EXPLAIN_ERRORS)
 
@@ -762,7 +767,7 @@ class HookEntry : XposedModule() {
                         if (result == true) playStoreCertMismatches.recordMatch(pkg, installedCerts)
                         return@invoke result
                     }
-                    if (allowsSignatureUpdate() && pkg != null) {
+                    if (allowsPlayStoreSignatureUpdate() && pkg != null) {
                         playStoreCertMismatches.recordMismatch(pkg, installedCerts)
                         if (BuildConfig.DEBUG) Log.i(TAG, "PLAY_STORE_CERTIFICATE_MATCH_ALLOWED package=$pkg")
                         true
@@ -787,7 +792,7 @@ class HookEntry : XposedModule() {
                 hotReloadGate.invoke(chain) {
                     val result = chain.proceed()
                     val uri = result as? Uri ?: return@invoke result
-                    if (!allowsSignatureUpdate()) return@invoke result
+                    if (!allowsPlayStoreSignatureUpdate()) return@invoke result
                     val doc = (chain.getArg(0) as? String)?.takeIf { it.isNotBlank() }
                         ?: return@invoke result
                     val certHash = runCatching { uri.getQueryParameter("ch") }.getOrNull()

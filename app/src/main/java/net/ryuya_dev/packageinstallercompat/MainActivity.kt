@@ -36,6 +36,7 @@ class MainActivity : AppCompatActivity() {
         val lowTarget = findViewById<MaterialSwitch>(R.id.low_target_toggle)
         val explainErrors = findViewById<MaterialSwitch>(R.id.explain_errors_toggle)
         val signature = findViewById<MaterialSwitch>(R.id.signature_toggle)
+        val playStoreSignature = findViewById<MaterialSwitch>(R.id.play_store_signature_toggle)
         val downgrade = findViewById<MaterialSwitch>(R.id.downgrade_toggle)
         val skipVerification = findViewById<MaterialSwitch>(R.id.skip_verification_toggle)
         val statusCard = findViewById<MaterialCardView>(R.id.status_card)
@@ -74,6 +75,14 @@ class MainActivity : AppCompatActivity() {
             bind(signature, state, state.globalSignatureEnabled, R.string.confirm_signature) {
                 app.setGlobalBypass(Settings.GLOBAL_SIGNATURE_ENABLED, it)
             }
+            bind(
+                view = playStoreSignature,
+                state = state,
+                enabled = state.playStoreSignatureUpdateEnabled,
+                editable = state.canEdit && state.globalSignatureEnabled,
+            ) {
+                app.setPlayStoreSignatureUpdateEnabled(it)
+            }
             bind(downgrade, state, state.globalDowngradeEnabled, R.string.confirm_downgrade) {
                 app.setGlobalBypass(Settings.GLOBAL_DOWNGRADE_ENABLED, it)
             }
@@ -98,14 +107,15 @@ class MainActivity : AppCompatActivity() {
         state: Connection,
         enabled: Boolean,
         confirmation: Int? = null,
+        editable: Boolean = state.canEdit,
         save: (Boolean) -> Unit,
     ) {
         view.setOnCheckedChangeListener(null)
-        view.isEnabled = state.canEdit
+        view.isEnabled = editable
         view.isChecked = enabled
         view.setOnCheckedChangeListener { _, checked ->
             if (checked && confirmation != null) {
-                bind(view, state, false, confirmation, save)
+                bind(view, state, false, confirmation, editable, save)
                 MaterialAlertDialogBuilder(this)
                     .setTitle(R.string.confirm_global_title)
                     .setMessage(confirmation)

@@ -115,4 +115,43 @@ class SettingsSyncTest {
         assertFalse(cache.enabled(RemoteFlags.EXPLAIN_ERRORS))
         assertTrue(queue.isEmpty())
     }
+
+    @Test
+    fun remoteFlagsSupportsPlayStoreSignatureAndLegacyOneByteFormat() {
+        val full = Connection(
+            phase = ConnectionPhase.CONNECTED,
+            allowLowTargetSdk = true,
+            explainInstallErrors = true,
+            globalSignatureEnabled = true,
+            playStoreSignatureUpdateEnabled = true,
+            globalDowngradeEnabled = true,
+            globalVerificationSkipEnabled = true,
+        )
+        val bits = RemoteFlags.from(full)
+        assertTrue(bits and RemoteFlags.PLAY_STORE_SIGNATURE != 0)
+        assertEquals(bits, RemoteFlags.decode(RemoteFlags.encode(bits)))
+
+        // 旧版の 1 バイト形式 (0xA0..0xBF) も互換読み取りでき、未対応ビットはオフになる
+        val legacyByte = (0xA0 or RemoteFlags.SIGNATURE or RemoteFlags.EXPLAIN_ERRORS).toByte()
+        val legacyDecoded = RemoteFlags.decode(byteArrayOf(legacyByte))
+        assertTrue(legacyDecoded and RemoteFlags.SIGNATURE != 0)
+        assertTrue(legacyDecoded and RemoteFlags.EXPLAIN_ERRORS != 0)
+        assertEquals(0, legacyDecoded and RemoteFlags.PLAY_STORE_SIGNATURE)
+
+        // 途中切断や不正マーカーは安全に MISSING を返す
+        assertEquals(RemoteFlags.MISSING, RemoteFlags.decode(byteArrayOf(0xC0.toByte())))
+        assertEquals(RemoteFlags.MISSING, RemoteFlags.decode(byteArrayOf(0x00)))
+        assertEquals(RemoteFlags.MISSING, RemoteFlags.decode(byteArrayOf()))
+    }
+
+    @Test
+    fun connectionTracksPlayStoreSignatureSettingAndResetsOnSyncFailure() {
+        val updated = previous.withSetting(Settings.PLAY_STORE_SIGNATURE_UPDATE, true)
+        assertTrue(updated.setting(Settings.PLAY_STORE_SIGNATURE_UPDATE))
+        assertTrue(RemoteFlags.from(updated) and RemoteFlags.PLAY_STORE_SIGNATURE != 0)
+
+        val failed = updated.syncFailed()
+        assertFalse(failed.playStoreSignatureUpdateEnabled)
+        assertEquals(0, RemoteFlags.from(failed))
+    }
 }

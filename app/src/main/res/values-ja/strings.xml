@@ -17,6 +17,8 @@
     <string name="signature_update_title">署名変更</string>
     <string name="signature_update_enable">全アプリの署名変更拒否を解除</string>
     <string name="signature_update_none">通常アプリの更新で証明書が変わった場合に適用します。初期設定はオフです。</string>
+    <string name="play_store_signature_update_enable">Play ストアの異署名更新に対応</string>
+    <string name="play_store_signature_update_detail">署名変更の解除がオンのとき、Galaxy Store 版など異なる署名で導入されたアプリも Google Play から正規パッケージで上書き更新できるようにします。初期設定はオフです。</string>
     <string name="downgrade_title">ダウングレード</string>
     <string name="downgrade_enable">全アプリのダウングレード拒否を解除</string>
     <string name="downgrade_none">通常アプリの古い版での上書きに適用します。初期設定はオフです。</string>

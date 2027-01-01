@@ -23,6 +23,7 @@ internal data class Connection(
     val allowLowTargetSdk: Boolean = false,
     val explainInstallErrors: Boolean = true,
     val globalSignatureEnabled: Boolean = false,
+    val playStoreSignatureUpdateEnabled: Boolean = false,
     val globalDowngradeEnabled: Boolean = false,
     val globalVerificationSkipEnabled: Boolean = false,
     val guardResetEpoch: Long = 0L,
@@ -36,6 +37,7 @@ internal data class Connection(
         Settings.ALLOW_LOW_TARGET_SDK -> allowLowTargetSdk
         Settings.EXPLAIN_INSTALL_ERRORS -> explainInstallErrors
         Settings.GLOBAL_SIGNATURE_ENABLED -> globalSignatureEnabled
+        Settings.PLAY_STORE_SIGNATURE_UPDATE -> playStoreSignatureUpdateEnabled
         Settings.GLOBAL_DOWNGRADE_ENABLED -> globalDowngradeEnabled
         Settings.GLOBAL_VERIFICATION_SKIP_ENABLED -> globalVerificationSkipEnabled
         else -> error("不明な設定です")
@@ -45,6 +47,7 @@ internal data class Connection(
         Settings.ALLOW_LOW_TARGET_SDK -> copy(allowLowTargetSdk = enabled)
         Settings.EXPLAIN_INSTALL_ERRORS -> copy(explainInstallErrors = enabled)
         Settings.GLOBAL_SIGNATURE_ENABLED -> copy(globalSignatureEnabled = enabled)
+        Settings.PLAY_STORE_SIGNATURE_UPDATE -> copy(playStoreSignatureUpdateEnabled = enabled)
         Settings.GLOBAL_DOWNGRADE_ENABLED -> copy(globalDowngradeEnabled = enabled)
         Settings.GLOBAL_VERIFICATION_SKIP_ENABLED -> copy(globalVerificationSkipEnabled = enabled)
         else -> error("不明な設定です")
@@ -146,6 +149,7 @@ class CompatApplication : Application() {
                     allowLowTargetSdk = settings.getBoolean(Settings.ALLOW_LOW_TARGET_SDK, false),
                     explainInstallErrors = settings.getBoolean(Settings.EXPLAIN_INSTALL_ERRORS, true),
                     globalSignatureEnabled = settings.getBoolean(Settings.GLOBAL_SIGNATURE_ENABLED, false),
+                    playStoreSignatureUpdateEnabled = settings.getBoolean(Settings.PLAY_STORE_SIGNATURE_UPDATE, false),
                     globalDowngradeEnabled = settings.getBoolean(Settings.GLOBAL_DOWNGRADE_ENABLED, false),
                     globalVerificationSkipEnabled = settings.getBoolean(Settings.GLOBAL_VERIFICATION_SKIP_ENABLED, false),
                     guardResetEpoch = settings.getLong(Settings.GUARD_RESET_EPOCH, 0L),
@@ -219,6 +223,9 @@ class CompatApplication : Application() {
     internal fun setLowTargetSdkAllowed(enabled: Boolean) = save(Settings.ALLOW_LOW_TARGET_SDK, enabled)
 
     internal fun setInstallErrorsExplained(enabled: Boolean) = save(Settings.EXPLAIN_INSTALL_ERRORS, enabled)
+
+    internal fun setPlayStoreSignatureUpdateEnabled(enabled: Boolean) =
+        save(Settings.PLAY_STORE_SIGNATURE_UPDATE, enabled)
 
     internal fun setGlobalBypass(key: String, enabled: Boolean) {
         if (key == Settings.GLOBAL_SIGNATURE_ENABLED ||

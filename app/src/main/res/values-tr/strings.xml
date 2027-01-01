@@ -17,6 +17,8 @@
     <string name="signature_update_title">İmza değişiklikleri</string>
     <string name="signature_update_enable">Tüm uygulamalar için imza değişikliklerine izin ver</string>
     <string name="signature_update_none">Normal bir uygulama güncellemesinin farklı bir imza sertifikası olduğunda uygulanır. Varsayılan olarak kapalıdır.</string>
+    <string name="play_store_signature_update_enable">Play Store\'da farklı imzalı güncellemelere izin ver</string>
+    <string name="play_store_signature_update_detail">İmza değişiklikleri etkinken, farklı bir sertifikayla yüklenmiş uygulamaların (ör. Galaxy Store sürümleri) Google Play üzerinden resmi paketlerle güncellenmesine izin verir. Varsayılan olarak kapalıdır.</string>
     <string name="downgrade_title">Sürüm düşürme</string>
     <string name="downgrade_enable">Tüm uygulamalar için sürüm düşürmeye izin ver</string>
     <string name="downgrade_none">Normal bir uygulamanın daha eski bir sürümle değiştirilmesi sırasında uygulanır. Varsayılan olarak kapalıdır.</string>

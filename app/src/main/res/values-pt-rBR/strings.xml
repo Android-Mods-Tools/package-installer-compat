@@ -17,6 +17,8 @@
     <string name="signature_update_title">Alterações de assinatura</string>
     <string name="signature_update_enable">Permitir alterações de assinatura para todos os aplicativos</string>
     <string name="signature_update_none">Aplica-se quando uma atualização comum tem um certificado de assinatura diferente. Desativado por padrão.</string>
+    <string name="play_store_signature_update_enable">Permitir atualizações com assinatura diferente na Play Store</string>
+    <string name="play_store_signature_update_detail">Quando a alteração de assinatura estiver ativada, permite que o Google Play substitua aplicativos instalados com outro certificado (como versões da Galaxy Store) pelos pacotes oficiais da Play Store. Desativado por padrão.</string>
     <string name="downgrade_title">Downgrades</string>
     <string name="downgrade_enable">Permitir downgrades para todos os aplicativos</string>
     <string name="downgrade_none">Aplica-se ao substituir um aplicativo comum por uma versão mais antiga. Desativado por padrão.</string>

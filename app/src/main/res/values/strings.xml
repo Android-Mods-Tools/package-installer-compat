@@ -17,6 +17,8 @@
     <string name="signature_update_title">Signature changes</string>
     <string name="signature_update_enable">Allow signature changes for all apps</string>
     <string name="signature_update_none">Applies when a regular app update has a different signing certificate. Off by default.</string>
+    <string name="play_store_signature_update_enable">Allow cross-signature updates in Play Store</string>
+    <string name="play_store_signature_update_detail">When signature changes are enabled, allows Google Play to replace apps installed with a different certificate (such as Galaxy Store builds) using official Play Store packages. Off by default.</string>
     <string name="downgrade_title">Downgrades</string>
     <string name="downgrade_enable">Allow downgrades for all apps</string>
     <string name="downgrade_none">Applies when replacing a regular app with an older version. Off by default.</string>

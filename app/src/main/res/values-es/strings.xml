@@ -17,6 +17,8 @@
     <string name="signature_update_title">Cambios de firma</string>
     <string name="signature_update_enable">Permitir cambios de firma para todas las aplicaciones</string>
     <string name="signature_update_none">Se aplica cuando una actualización normal tiene un certificado de firma diferente. Desactivado de forma predeterminada.</string>
+    <string name="play_store_signature_update_enable">Permitir actualizaciones con distinta firma en Play Store</string>
+    <string name="play_store_signature_update_detail">Cuando los cambios de firma están activados, permite que Google Play reemplace aplicaciones instaladas con otro certificado (como versiones de Galaxy Store) usando paquetes oficiales de Play Store. Desactivado de forma predeterminada.</string>
     <string name="downgrade_title">Versiones anteriores</string>
     <string name="downgrade_enable">Permitir instalar versiones anteriores en todas las aplicaciones</string>
     <string name="downgrade_none">Se aplica al reemplazar una aplicación normal por una versión anterior. Desactivado de forma predeterminada.</string>

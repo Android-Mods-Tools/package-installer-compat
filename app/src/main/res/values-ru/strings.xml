@@ -17,6 +17,8 @@
     <string name="signature_update_title">Смена подписи</string>
     <string name="signature_update_enable">Разрешить смену подписи для всех приложений</string>
     <string name="signature_update_none">Применяется, когда обычное обновление приложения имеет другой сертификат подписи. По умолчанию выключено.</string>
+    <string name="play_store_signature_update_enable">Разрешить обновления с другой подписью в Play Маркете</string>
+    <string name="play_store_signature_update_detail">При включённой смене подписи позволяет Google Play обновлять приложения с другим сертификатом (например, из Galaxy Store) официальными пакетами из Play Маркета. По умолчанию выключено.</string>
     <string name="downgrade_title">Откат версии (даунгрейд)</string>
     <string name="downgrade_enable">Разрешить откат версий для всех приложений</string>
     <string name="downgrade_none">Применяется при замене обычного приложения более старой версией. По умолчанию выключено.</string>

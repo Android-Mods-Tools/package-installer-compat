@@ -17,6 +17,8 @@
     <string name="signature_update_title">Perubahan tanda tangan</string>
     <string name="signature_update_enable">Izinkan perubahan tanda tangan untuk semua aplikasi</string>
     <string name="signature_update_none">Berlaku saat pembaruan aplikasi biasa memiliki sertifikat penandatanganan berbeda. Nonaktif secara bawaan.</string>
+    <string name="play_store_signature_update_enable">Izinkan pembaruan lintas tanda tangan di Play Store</string>
+    <string name="play_store_signature_update_detail">Saat perubahan tanda tangan aktif, izinkan Google Play menimpa aplikasi yang dipasang dengan sertifikat berbeda (seperti versi Galaxy Store) menggunakan paket resmi Play Store. Nonaktif secara bawaan.</string>
     <string name="downgrade_title">Downgrade</string>
     <string name="downgrade_enable">Izinkan downgrade untuk semua aplikasi</string>
     <string name="downgrade_none">Berlaku saat mengganti aplikasi biasa dengan versi lebih lama. Nonaktif secara bawaan.</string>
