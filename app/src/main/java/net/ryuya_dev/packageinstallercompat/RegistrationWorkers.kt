@@ -1,5 +1,6 @@
 package net.ryuya_dev.packageinstallercompat
 
+import dev.ryuya.xposedkit.CancelHandle
 import dev.ryuya.xposedkit.HotReloadGate
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
@@ -37,8 +38,12 @@ internal class RegistrationWorkers(private val gate: HotReloadGate) : Executor {
     }
 
     /** 同名の予約は置き換え、個別の状態通知はそれぞれ追跡する。 */
-    fun schedule(delayMs: Long, key: Any = Any(), task: () -> Unit): Boolean = synchronized(scheduled) {
-        if (gate.isRetired) return false
+    fun schedule(delayMs: Long, key: Any = Any(), task: () -> Unit): Boolean =
+        scheduleCancellable(delayMs, key, task) != null
+
+    /** 取り消しが遅れても、同じキーで後から予約した処理は残す。 */
+    fun scheduleCancellable(delayMs: Long, key: Any, task: () -> Unit): CancelHandle? = synchronized(scheduled) {
+        if (gate.isRetired) return null
         scheduled.remove(key)?.cancel(false)
         lateinit var future: ScheduledFuture<*>
         future = scheduler.schedule({
@@ -46,7 +51,11 @@ internal class RegistrationWorkers(private val gate: HotReloadGate) : Executor {
             if (current && !gate.isRetired) task()
         }, delayMs, TimeUnit.MILLISECONDS)
         scheduled[key] = future
-        true
+        CancelHandle {
+            synchronized(scheduled) {
+                if (scheduled.remove(key, future)) future.cancel(false)
+            }
+        }
     }
 
     private fun requestStop() {

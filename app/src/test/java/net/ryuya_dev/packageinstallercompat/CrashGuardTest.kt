@@ -125,6 +125,23 @@ class CrashGuardTest {
     }
 
     @Test
+    fun strikeWindowExpiresTenMinutesAfterTheFirstAttempt() {
+        val first = begin(1, time = 1_000L)
+        assertEquals(1_000L, first.state.windowStartAtMs)
+        val second = begin(2, time = 400_000L)
+        assertEquals(2, second.state.strikes)
+        assertEquals(400_000L, second.state.lastAttemptAtMs)
+        assertEquals(1_000L, CrashGuard.readState(file).windowStartAtMs)
+
+        val third = begin(3, time = 602_000L)
+        assertTrue(third.allowed)
+        assertFalse(third.previousHadPendingStrike)
+        assertEquals(1, third.state.strikes)
+        assertEquals(602_000L, third.state.windowStartAtMs)
+        assertEquals(third.state, CrashGuard.readState(file))
+    }
+
+    @Test
     fun expiredOrReversedClockClearsOnlyPendingStrikes() {
         assertEquals(600_000L, CrashGuard.STRIKE_WINDOW_MS)
         val first = begin(1, epoch = 42)
@@ -162,7 +179,7 @@ class CrashGuardTest {
             begin(1, epoch = reason.toLong())
             val second = reconcile(begin(2), 2, ApplicationExitInfo.REASON_OTHER)
             CrashGuard.markHealthy(file, "host", 33)
-            assertEquals(second.state.copy(strikes = 0), CrashGuard.readState(file))
+            assertEquals(second.state.copy(strikes = 0, windowStartAtMs = 0L), CrashGuard.readState(file))
             val third = begin(3)
             assertFalse(third.previousHadPendingStrike)
             val result = reconcile(third, 3, reason, nowMs = 602_500)
@@ -233,7 +250,19 @@ class CrashGuardTest {
         val next = begin(5)
         assertEquals(0, next.previousPid)
         assertEquals(0L, next.previousAttemptAtMs)
-        assertEquals(CrashGuard.State(33, "host", 2, false, 7, 5, 5000), CrashGuard.readState(file))
+        assertEquals(
+            CrashGuard.State(33, "host", 2, false, 7, 5, 5000, windowStartAtMs = 5000),
+            CrashGuard.readState(file),
+        )
+    }
+
+    @Test
+    fun legacyWindowStartsAtLastAttemptAndSurvivesTheNextWrite() {
+        file.writeText("moduleVersion=33\nhostSignature=host\nstrikes=1\nlastAttemptAtMs=1000\n")
+        assertEquals(1_000L, CrashGuard.readState(file).windowStartAtMs)
+        assertEquals(2, begin(2, time = 400_000L).state.strikes)
+        assertEquals(1_000L, CrashGuard.readState(file).windowStartAtMs)
+        assertEquals(1, begin(3, time = 602_000L).state.strikes)
     }
 
     @Test
@@ -283,6 +312,85 @@ class CrashGuardTest {
         assertFalse(third.blocked)
         assertFalse(attempt(20).blocked)
         assertTrue(attempt(30).blocked)
+    }
+
+    @Test
+    fun hotReloadReusesAnAllowedProcessWithoutALocalAttemptEvenOnTheThirdStrike() {
+        for (strikes in listOf(1, CrashGuard.MAX_STRIKES)) {
+            // 別のクラスローダーには保存済みの状態だけが引き継がれる。
+            val saved = CrashGuard.State(
+                33, "host", strikes, disabled = strikes == CrashGuard.MAX_STRIKES, lastPid = 123,
+                lastAttemptAtMs = 2_000L, lastProcessStartMs = 10L, windowStartAtMs = 1_000L,
+            )
+            val guard = folder.newFile("allowed-$strikes")
+            assertTrue(CrashGuard.writeState(guard, saved))
+            val reload = CrashGuard.beginAttemptDetailed(
+                guard, "host", 33, nowMs = 3_000L, pid = 123, processStartMs = 10L, isHotReload = true,
+            )
+            assertTrue(reload.allowed)
+            assertTrue(reload.sameProcess)
+            assertEquals(saved, reload.state)
+            assertEquals(saved, CrashGuard.readState(guard))
+
+            // 直前の許可と PID・開始時刻が同じでも、更新後は新しい世代の初回試行になる。
+            val upgraded = CrashGuard.beginAttemptDetailed(
+                guard, "host", 34, nowMs = 4_000L, pid = 123, processStartMs = 10L, isHotReload = true,
+            )
+            assertTrue(upgraded.allowed)
+            assertFalse(upgraded.sameProcess)
+            assertEquals(1, upgraded.state.strikes)
+            assertEquals(4_000L, upgraded.state.windowStartAtMs)
+        }
+    }
+
+    @Test
+    fun hotReloadWithoutKnownStartTimeCannotReuseAPersistedAttempt() {
+        val saved = CrashGuard.State(33, "host", 1, lastPid = 123, lastAttemptAtMs = 1_000L)
+        assertTrue(CrashGuard.writeState(file, saved))
+        val reload = CrashGuard.beginAttemptDetailed(
+            file, "host", 33, nowMs = 2_000L, pid = 123, processStartMs = 0L, isHotReload = true,
+        )
+        assertFalse(reload.sameProcess)
+        assertEquals(2, reload.state.strikes)
+    }
+
+    @Test
+    fun blockedProcessStaysBlockedOnHotReloadUntilTheGenerationChanges() {
+        fun attempt(
+            pid: Int, version: Int = 33, host: String = "host", epoch: Long = 7L, hotReload: Boolean = false,
+        ) = CrashGuard.beginAttemptDetailed(
+            file, host, version, epoch, nowMs = pid * 1_000L, pid = pid,
+            processStartMs = pid * 10L, isHotReload = hotReload,
+        )
+        attempt(1)
+        attempt(2)
+        val third = attempt(3)
+        assertTrue(third.allowed)
+        assertTrue(third.state.disabled)
+        for (hotReload in listOf(false, true)) {
+            val blocked = attempt(4, hotReload = hotReload)
+            assertTrue(blocked.persisted)
+            assertTrue(blocked.blocked)
+            assertFalse(blocked.sameProcess)
+            assertEquals(3, blocked.state.lastPid)
+            assertEquals(30L, blocked.state.lastProcessStartMs)
+            assertEquals(third.state, CrashGuard.readState(file))
+        }
+
+        // 同じプロセスで各世代の変更を独立に検証する。
+        for ((version, host, epoch) in listOf(
+            Triple(34, "host", 7L), Triple(33, "updated", 7L), Triple(33, "host", 8L),
+        )) {
+            assertTrue(CrashGuard.writeState(file, third.state))
+            val reset = attempt(4, version, host, epoch, hotReload = true)
+            assertTrue(reset.allowed)
+            assertFalse(reset.sameProcess)
+            assertEquals(0, reset.previousPid)
+            assertEquals(1, reset.state.strikes)
+            assertEquals(4_000L, reset.state.windowStartAtMs)
+            assertEquals(4, reset.state.lastPid)
+            assertEquals(40L, reset.state.lastProcessStartMs)
+        }
     }
 
     @Test

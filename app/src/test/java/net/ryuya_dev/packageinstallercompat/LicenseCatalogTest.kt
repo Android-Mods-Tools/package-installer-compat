@@ -33,7 +33,7 @@ class LicenseCatalogTest {
         assertTrue(dexKit.body.contains(File("../LICENSES/DexKit-Core-LGPL-3.0.txt").readText()))
         assertTrue(dexKit.body.contains(File("../LICENSES/GPL-3.0.txt").readText()))
         val kit = libraries.getValue("xposed-runtime-kit")
-        assertEquals("0.2.2", kit.version)
+        assertEquals("0.2.3", kit.version)
         assertEquals("MIT", kit.license)
         assertEquals(File("../LICENSES/xposed-runtime-kit-MIT.txt").readText(), kit.body)
         assertTrue(kit.notice.contains("ryuya0124"))

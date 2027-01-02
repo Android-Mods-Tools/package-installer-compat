@@ -19,6 +19,7 @@ import android.view.View
 import android.widget.TextView
 import dev.ryuya.xposedkit.AutoDeoptSession
 import dev.ryuya.xposedkit.CancelHandle
+import dev.ryuya.xposedkit.CrashGuardPolicy
 import dev.ryuya.xposedkit.HookTransaction
 import dev.ryuya.xposedkit.HotReloadGate
 import dev.ryuya.xposedkit.InlineDeoptimizer
@@ -135,7 +136,12 @@ internal fun runAsyncRegistration(
     return if (submitted) RegistrationOutcome.ASYNC_PENDING else RegistrationOutcome.COMPLETED
 }
 
-class HookEntry : XposedModule() {
+class HookEntry internal constructor(
+    private val systemServerGuardFile: File,
+    private val currentPid: () -> Int,
+) : XposedModule() {
+    constructor() : this(CrashGuard.systemServerFile(), Process::myPid)
+
     @Volatile private var registrationLoader: ClassLoader? = null
     private var hostLoader: ClassLoader? = null
     private var installerLoader: ClassLoader? = null
@@ -175,6 +181,8 @@ class HookEntry : XposedModule() {
     private val hotReloadGate = HotReloadGate { Log.w(TAG, "HotReloadGate retire action failed", it) }
     private val pendingOldHooks = PendingOldHooks { Log.w(TAG, "Failed to unhook old hook handle", it) }
     private val workers = RegistrationWorkers(hotReloadGate)
+    private val systemHealthyLock = Any()
+    private var systemHealthyCheck: CancelHandle? = null
     private val remoteFlags = RemoteFlagCache(
         now = SystemClock::elapsedRealtime,
         submit = { workers.schedule(0L, task = it) },
@@ -263,7 +271,7 @@ class HookEntry : XposedModule() {
             onFinalized = {
                 if (BuildConfig.DEBUG) Log.i(
                     TAG,
-                    "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${Process.myPid()}",
+                    "ONEUI_MODS_HOT_RELOAD package=${BuildConfig.APPLICATION_ID} version=${BuildConfig.VERSION_CODE} pid=${currentPid()}",
                 )
             },
         ) { onAsyncComplete ->
@@ -276,7 +284,7 @@ class HookEntry : XposedModule() {
                 else -> null
             } ?: return@completeHotReload RegistrationOutcome.COMPLETED
             if (param.isSystemServer) {
-                register(loader)
+                register(loader, isHotReload = true)
                 return@completeHotReload RegistrationOutcome.COMPLETED
             }
 
@@ -309,15 +317,15 @@ class HookEntry : XposedModule() {
             )
             when {
                 param.processName in INSTALLER_PACKAGES ->
-                    registerInstallerUi(loader, param.processName, target, onAsyncComplete)
+                    registerInstallerUi(loader, param.processName, target, onAsyncComplete, isHotReload = true)
                 isOwnPackageProcess(GALAXY_STORE_PACKAGE, param.processName) -> runCatching {
-                    registerGalaxyStore(loader, target, onAsyncComplete)
+                    registerGalaxyStore(loader, target, onAsyncComplete, isHotReload = true)
                 }.getOrElse {
                     if (BuildConfig.DEBUG) Log.w(TAG, "Galaxy Store signature precheck unsupported after hot reload", it)
                     RegistrationOutcome.COMPLETED
                 }
                 isOwnPackageProcess(PLAY_STORE_PACKAGE, param.processName) -> runCatching {
-                    registerPlayStore(loader, target, onAsyncComplete)
+                    registerPlayStore(loader, target, onAsyncComplete, isHotReload = true)
                 }.getOrElse {
                     if (BuildConfig.DEBUG) Log.w(TAG, "Play Store certificate match unsupported after hot reload", it)
                     RegistrationOutcome.COMPLETED
@@ -381,6 +389,28 @@ class HookEntry : XposedModule() {
         if (guardFile == null) return
         workers.schedule(delayMs, "healthy:$scopeKey") {
             markHealthy(guardFile, guardSignature, resetEpoch, host, processName)
+        }
+    }
+
+    /** 起動完了の確認と予約の差し替えを直列化し、古い確認からの再予約を防ぐ。 */
+    private fun scheduleSystemServerHealthy(guardSignature: String, resetEpoch: Long) = synchronized(systemHealthyLock) {
+        systemHealthyCheck?.cancel()
+        val host = GuardStatusStore.HOST_SYSTEM_SERVER
+        val cancelHandle = CrashGuardPolicy.scheduleSystemHealthy(
+            schedule = { delayMs, task ->
+                workers.scheduleCancellable(delayMs, "healthy:system_server") {
+                    synchronized(systemHealthyLock) { task.run() }
+                }
+            },
+            onHealthy = Runnable {
+                markHealthy(systemServerGuardFile, guardSignature, resetEpoch, host, host)
+            },
+            maxDelayMs = SYSTEM_SERVER_HEALTHY_DELAY_MS,
+        )
+        val retirement = hotReloadGate.addRetireAction(cancelHandle)
+        systemHealthyCheck = CancelHandle {
+            retirement.cancel()
+            cancelHandle.cancel()
         }
     }
 
@@ -487,6 +517,7 @@ class HookEntry : XposedModule() {
         host: String,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncComplete: (() -> Unit)?,
+        isHotReload: Boolean = false,
         register: (AppGuard) -> RegistrationOutcome,
     ): RegistrationOutcome {
         val processName = target.processName ?: host
@@ -500,8 +531,10 @@ class HookEntry : XposedModule() {
         )
         val signature = target.snapshot.signature
         val requestedEpoch = guardResetEpoch()
-        val pid = Process.myPid()
-        fun begin() = CrashGuard.beginAttemptDetailed(file, signature, resetEpoch = requestedEpoch, pid = pid)
+        val pid = currentPid()
+        fun begin() = CrashGuard.beginAttemptDetailed(
+            file, signature, resetEpoch = requestedEpoch, pid = pid, isHotReload = isHotReload,
+        )
 
         val attempt = begin()
         fun report(result: CrashGuard.AttemptResult, context: Context?) {
@@ -589,7 +622,8 @@ class HookEntry : XposedModule() {
         loader: ClassLoader,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncComplete: (() -> Unit)? = null,
-    ): RegistrationOutcome = registerGuardedApp(GALAXY_STORE_PACKAGE, target, onAsyncComplete) { guard ->
+        isHotReload: Boolean = false,
+    ): RegistrationOutcome = registerGuardedApp(GALAXY_STORE_PACKAGE, target, onAsyncComplete, isHotReload) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val feature = DexFeatureCache.FEATURE_GALAXY_STORE
         fun install(bindings: Map<String, String>) {
@@ -667,7 +701,8 @@ class HookEntry : XposedModule() {
         loader: ClassLoader,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncComplete: (() -> Unit)? = null,
-    ): RegistrationOutcome = registerGuardedApp(PLAY_STORE_PACKAGE, target, onAsyncComplete) { guard ->
+        isHotReload: Boolean = false,
+    ): RegistrationOutcome = registerGuardedApp(PLAY_STORE_PACKAGE, target, onAsyncComplete, isHotReload) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val scanners = linkedMapOf<String, (DexKitBridge) -> Map<String, String>?>(
             DexFeatureCache.FEATURE_PLAY_STORE to DexFeatureCache::scanPlayStoreCertMatch,
@@ -972,7 +1007,8 @@ class HookEntry : XposedModule() {
         hostPackage: String,
         target: DexFeatureCache.AppTargetInfo,
         onAsyncComplete: (() -> Unit)? = null,
-    ): RegistrationOutcome = registerGuardedApp(hostPackage, target, onAsyncComplete) { guard ->
+        isHotReload: Boolean = false,
+    ): RegistrationOutcome = registerGuardedApp(hostPackage, target, onAsyncComplete, isHotReload) { guard ->
         val (context, processName, guardFile, guardSig, resetEpoch) = guard
         val scanners = mapOf(
             DexFeatureCache.FEATURE_INSTALLER_MODERN to DexFeatureCache::scanInstallerModernUi,
@@ -1245,11 +1281,12 @@ class HookEntry : XposedModule() {
     }
 
     @SuppressLint("BlockedPrivateApi", "SoonBlockedPrivateApi")
-    private fun register(loader: ClassLoader): Boolean {
-        val guardFile = CrashGuard.systemServerFile()
+    private fun register(loader: ClassLoader, isHotReload: Boolean = false): Boolean {
+        registrationLoader = loader
         val guardSig = CrashGuard.hostSignatureForSystemServer()
         val attempt = CrashGuard.beginAttemptDetailed(
-            guardFile, guardSig, resetEpoch = guardResetEpoch(), pid = Process.myPid(),
+            systemServerGuardFile, guardSig, resetEpoch = guardResetEpoch(), pid = currentPid(),
+            isHotReload = isHotReload,
         )
         val resetEpoch = attempt.state.resetEpoch
         if (!attempt.allowed) {
@@ -1288,16 +1325,7 @@ class HookEntry : XposedModule() {
         if (!ready) Log.w(TAG, "SYSTEM_REGISTRATION_FAILED")
         if (ready) {
             hostLoader = loader
-            // system_server はブート後半の安定稼働を待ってから markHealthy を遅延実行する
-            scheduleHealthy(
-                scopeKey = "system_server",
-                delayMs = SYSTEM_SERVER_HEALTHY_DELAY_MS,
-                guardFile = guardFile,
-                guardSignature = guardSig,
-                resetEpoch = resetEpoch,
-                host = GuardStatusStore.HOST_SYSTEM_SERVER,
-                processName = GuardStatusStore.HOST_SYSTEM_SERVER,
-            )
+            scheduleSystemServerHealthy(guardSig, resetEpoch)
         }
         return ready
     }
@@ -1665,7 +1693,7 @@ class HookEntry : XposedModule() {
         const val VERSION_DOWNGRADE = -25
         const val INSTALL_APEX = 0x20000
         const val INSTALL_DISABLE_VERIFICATION = 0x80000
-        const val SYSTEM_SERVER_HEALTHY_DELAY_MS = 60_000L
+        const val SYSTEM_SERVER_HEALTHY_DELAY_MS = CrashGuardPolicy.DEFAULT_SYSTEM_HEALTHY_DELAY_MS
         const val APP_HEALTHY_DELAY_MS = 20_000L
         const val SYSTEM_SERVER_BLOCKED_REPORT_DELAY_MS = 30_000L
     }

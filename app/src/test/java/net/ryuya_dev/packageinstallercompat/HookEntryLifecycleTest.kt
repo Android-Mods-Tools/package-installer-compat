@@ -18,9 +18,13 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 class HookEntryLifecycleTest {
+    @get:Rule val folder = TemporaryFolder()
+
     private val installers = listOf("com.google.android.packageinstaller", "com.android.packageinstaller")
     private val galaxyStore = "com.sec.android.app.samsungapps"
     private val playStore = "com.android.vending"
@@ -287,14 +291,13 @@ class HookEntryLifecycleTest {
         assertTrue(completed)
     }
 
-    private class ReloadHost {
-        val entry = HookEntry()
-        val loader = javaClass.classLoader
+    private class ReloadHost(val entry: HookEntry) {
+        val loader = checkNotNull(javaClass.classLoader)
         val workers = field("workers").get(entry) as RegistrationWorkers
         val gate = field("hotReloadGate").get(entry) as HotReloadGate
         var saved: Any? = null
 
-        init {
+        constructor() : this(HookEntry()) {
             field("registrationLoader").set(entry, loader)
         }
 
@@ -308,6 +311,61 @@ class HookEntryLifecycleTest {
                 null
             } as HotReloadingParam
             return entry.onHotReloading(param)
+        }
+    }
+
+    @Test
+    fun blockedSystemServerSavesItsLoaderForTheNextHotReload() {
+        val file = folder.newFile("system_server.properties")
+        val blocked = CrashGuard.State(
+            moduleVersion = BuildConfig.VERSION_CODE,
+            hostSignature = CrashGuard.hostSignatureForSystemServer(),
+            strikes = CrashGuard.MAX_STRIKES,
+            disabled = true,
+            lastPid = 3,
+            lastProcessStartMs = 30L,
+            lastAttemptAtMs = 3_000L,
+            windowStartAtMs = 1_000L,
+        )
+        assertTrue(CrashGuard.writeState(file, blocked))
+        // ローダーを事前に設定せず、実際の起動コールバックからブロック経路に入る。
+        val host = ReloadHost(HookEntry(file) { 4 })
+        try {
+            host.entry.onSystemServerStarting { host.loader }
+            assertEquals(blocked, CrashGuard.readState(file))
+            assertTrue(host.retire())
+            assertSame(host.loader, (host.saved as List<*>).first())
+            assertTrue(host.workers.terminated)
+        } finally {
+            host.gate.tryRetire {}
+        }
+    }
+
+    @Test
+    fun staleCancellationCannotRemoveAReplacementHealthCheck() {
+        val host = ReloadHost()
+        val workers = host.workers
+        val key = "healthy:system_server"
+        val release = CountDownLatch(1)
+        val completed = CountDownLatch(1)
+        val calls = mutableListOf<String>()
+        try {
+            // 単一の予約ワーカーを止めておき、差し替えと取り消しを先に完了させる。
+            workers.schedule(0L) { release.await() }
+            val old = checkNotNull(workers.scheduleCancellable(0L, key) { calls.add("old") })
+            checkNotNull(workers.scheduleCancellable(0L, key) { calls.add("new") })
+            old.cancel()
+            val cancelled = checkNotNull(workers.scheduleCancellable(0L, "other") { calls.add("cancelled") })
+            cancelled.cancel()
+            workers.schedule(0L) { completed.countDown() }
+            release.countDown()
+            assertTrue(completed.await(3, TimeUnit.SECONDS))
+            assertEquals(listOf("new"), calls)
+            assertTrue(host.retire())
+            assertNull(workers.scheduleCancellable(0L, key) { calls.add("retired") })
+        } finally {
+            release.countDown()
+            host.retire()
         }
     }
 

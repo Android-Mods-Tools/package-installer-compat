@@ -27,7 +27,7 @@ internal object CrashGuard {
 
     private val processStartMs by lazy { catchNonFatal { Process.getStartElapsedRealtime() }.getOrDefault(0L) }
 
-    // 再起動で経過時間まで一致した場合に備え、このプロセスで記録した試行だけを再利用する。
+    // 通常起動では再起動前の PID と開始時刻が一致しても、この世代で許可した試行だけを再利用する。
     private val activeAttempts = mutableMapOf<File, Pair<Int, Long>>()
 
     internal data class State(
@@ -40,6 +40,7 @@ internal object CrashGuard {
         val lastAttemptAtMs: Long = 0L,
         val lastExitTimestamp: Long = 0L,
         val lastProcessStartMs: Long = 0L,
+        val windowStartAtMs: Long = 0L,
     )
 
     internal data class ExitRecord(
@@ -117,8 +118,9 @@ internal object CrashGuard {
         windowMs: Long,
         startMs: Long = 0L,
         seenInProcess: Boolean = false,
+        isHotReload: Boolean = false,
     ): AttemptResult {
-        // 毎回、直前の試行を窓の起点とする。どちらかの時刻が未記録なら経過時間をゼロとみなす。
+        // どちらかの時刻が未記録なら前回からの経過をゼロとし、最初の有効な時刻を保存時に補う。
         val hasTimes = nowMs > 0L && current.lastAttemptAtMs > 0L
         val (allowed, next) = CrashGuardPolicy.evaluateBegin(
             current = CrashGuardState(
@@ -128,13 +130,13 @@ internal object CrashGuard {
                 disabled = current.disabled,
                 resetEpoch = current.resetEpoch,
                 lastAttemptAtMs = current.lastAttemptAtMs,
-                windowStartAtMs = current.lastAttemptAtMs,
+                windowStartAtMs = if (current.windowStartAtMs > 0L) current.windowStartAtMs else current.lastAttemptAtMs,
             ),
             moduleVersion = moduleVersion,
             scopeSignature = hostSignature,
             resetEpoch = resetEpoch,
             nowMs = if (hasTimes) nowMs else current.lastAttemptAtMs,
-            strikeWindowMs = if (hasTimes) windowMs else 0L,
+            strikeWindowMs = windowMs,
         )
 
         // リセット時は終了履歴と同一 PID 判定も新しい世代から始める。
@@ -142,10 +144,14 @@ internal object CrashGuard {
         fun attempt(state: State, pending: Boolean = base.strikes > 0) =
             AttemptResult(allowed, state, base.lastPid, base.lastAttemptAtMs, pending)
 
-        // 三回目の起動中に再登録されても、次回の停止予定を今回の拒否と取り違えない。
-        if (seenInProcess && pid > 0 && base.lastPid == pid && base.lastProcessStartMs == startMs) {
+        // ホット更新ではクラスローダーが変わるため、開始時刻も一致する許可済みの試行を引き継ぐ。
+        // 三回目の起動中も、次回の停止予定を今回の拒否と取り違えない。
+        if ((seenInProcess || (isHotReload && startMs > 0L)) &&
+            pid > 0 && base.lastPid == pid && base.lastProcessStartMs == startMs
+        ) {
             return attempt(base).copy(allowed = true, sameProcess = true)
         }
+        // 拒否されたプロセスを次のホット更新で許可済みと判定しないよう、直前の履歴を残す。
         if (!allowed) return attempt(next.withHistory(base))
 
         // 今回分を除いてもストライクが残る場合だけ、前回分を照合対象にする。
@@ -162,6 +168,7 @@ internal object CrashGuard {
         lastAttemptAtMs = if (nowMs > 0L) nowMs else history.lastAttemptAtMs,
         lastExitTimestamp = history.lastExitTimestamp,
         lastProcessStartMs = history.lastProcessStartMs,
+        windowStartAtMs = if (windowStartAtMs > 0L) windowStartAtMs else nowMs,
     )
 
     internal fun evaluateHealthy(
@@ -329,6 +336,7 @@ internal object CrashGuard {
         pid: Int = 0,
         windowMs: Long = STRIKE_WINDOW_MS,
         processStartMs: Long = this.processStartMs,
+        isHotReload: Boolean = false,
     ): AttemptResult {
         val unavailable = AttemptResult(
             false, State(moduleVersion, hostSignature, resetEpoch = resetEpoch ?: 0L), 0, 0L, false,
@@ -343,7 +351,8 @@ internal object CrashGuard {
                 val identity = pid to processStartMs
                 val result = evaluateAttempt(
                     current, moduleVersion, hostSignature, resetEpoch ?: current.resetEpoch, nowMs,
-                    pid, windowMs, processStartMs, activeAttempts[file] == identity,
+                    pid, windowMs, processStartMs, seenInProcess = activeAttempts[file] == identity,
+                    isHotReload = isHotReload,
                 )
                 val persisted = result.state == current || writeState(file, result.state)
                 val allowed = result.allowed && persisted
@@ -420,6 +429,7 @@ internal object CrashGuard {
         return catchNonFatal {
             val props = Properties()
             FileInputStream(file).use { props.load(it) }
+            val lastAttemptAtMs = props.getProperty("lastAttemptAtMs")?.toLongOrNull() ?: 0L
             State(
                 moduleVersion = props.getProperty("moduleVersion", "0").toIntOrNull() ?: 0,
                 hostSignature = props.getProperty("hostSignature", ""),
@@ -427,9 +437,10 @@ internal object CrashGuard {
                 disabled = props.getProperty("disabled", "false").toBoolean(),
                 resetEpoch = props.getProperty("resetEpoch", "0").toLongOrNull() ?: 0L,
                 lastPid = props.getProperty("lastPid", "0").toIntOrNull() ?: 0,
-                lastAttemptAtMs = props.getProperty("lastAttemptAtMs", "0").toLongOrNull() ?: 0L,
+                lastAttemptAtMs = lastAttemptAtMs,
                 lastProcessStartMs = props.getProperty("lastProcessStartMs", "0").toLongOrNull() ?: 0L,
                 lastExitTimestamp = props.getProperty("lastExitTimestamp", "0").toLongOrNull() ?: 0L,
+                windowStartAtMs = props.getProperty("windowStartAtMs")?.toLongOrNull() ?: lastAttemptAtMs,
             )
         }.onFailure { error ->
             logWarn("CRASH_GUARD_READ_FAILED file=${file.absolutePath}", error)
@@ -450,6 +461,7 @@ internal object CrashGuard {
                 setProperty("resetEpoch", state.resetEpoch.toString())
                 setProperty("lastPid", state.lastPid.toString())
                 setProperty("lastAttemptAtMs", state.lastAttemptAtMs.toString())
+                setProperty("windowStartAtMs", state.windowStartAtMs.toString())
                 setProperty("lastProcessStartMs", state.lastProcessStartMs.toString())
                 setProperty("lastExitTimestamp", state.lastExitTimestamp.toString())
             }
